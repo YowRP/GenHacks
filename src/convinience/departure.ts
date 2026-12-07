@@ -1,0 +1,1 @@
+export const ARRIVAL_BUFFER_MINUTES = 5;

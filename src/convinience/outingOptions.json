@@ -1,0 +1,20 @@
+{
+  "maximumBudgetCents": 100000,
+  "moods": {
+    "relaxed": "Relaxed and unhurried",
+    "creative": "Creative and hands-on",
+    "explore": "Explore somewhere interesting"
+  },
+  "interests": {
+    "sights": "Art and sights",
+    "sounds": "Music and sound",
+    "taste": "Food and flavours",
+    "touch": "Hands-on crafts",
+    "scents": "Fragrance and scents"
+  },
+  "requirements": {
+    "step_free_venues": "Step-free venues",
+    "vegetarian_meal": "Vegetarian meal available",
+    "halal_certified": "Halal-certified meal venue"
+  }
+}
