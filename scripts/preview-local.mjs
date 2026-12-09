@@ -46,6 +46,7 @@ const env = {
   ONEMAP_API_EMAIL: process.env.ONEMAP_API_EMAIL,
   ONEMAP_API_PASSWORD: process.env.ONEMAP_API_PASSWORD,
   LTA_DATAMALL_ACCOUNT_KEY: process.env.LTA_DATAMALL_ACCOUNT_KEY,
+  GOOGLE_PLACES_API_KEY: process.env.GOOGLE_PLACES_API_KEY,
 };
 
 const server = createServer(async (incoming, outgoing) => {

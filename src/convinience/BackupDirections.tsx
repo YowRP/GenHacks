@@ -45,6 +45,7 @@ const routesByStart: Record<string, { baseline: Line[]; options: Leg[][] }> = {
 function routeTo(origin: string, destination: string, affectedLines: string[]) {
   const profile = routesByStart[origin.toLowerCase()];
   if (!profile) return null;
+  if (destination !== "Clarke Quay" && destination !== "Dhoby Ghaut") return affectedLines.length ? [] : null;
   const baseline = origin === "one-north" && destination === "Clarke Quay"
     ? [...profile.baseline, "NEL"] : profile.baseline;
   if (!baseline.some((line) => affectedLines.includes(line))) return null;

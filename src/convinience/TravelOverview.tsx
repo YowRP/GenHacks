@@ -3,25 +3,33 @@ import { busStopLink } from "./BusTransfer";
 import type { RailSegment } from "./RailDisruptionMap";
 import { routeToMeetingPoint, type stationExit } from "./rendezvous";
 import { BackupDirections } from "./BackupDirections";
+import { AreaCrowding } from "./AreaCrowding";
 import { useTravelWeather } from "./useTravelWeather";
+import type { MeetupLink } from "./meetupApi";
 import type { ConfirmedMeetupView, ParticipantPrivateInput } from "./contract";
 
 const spots = [
   {
     id: "venue-clarke-quay",
     name: "Clarke Quay Central",
+    station: "Clarke Quay",
     road: "Eu Tong Sen Street near Clarke Quay MRT",
-    crowd: "Clarke Quay riverside and Read Bridge",
     roadTip: "Avoid the mall frontage if your driver can use another legal pickup point.",
-    crowdTip: "Meet inside Central using the MRT link instead of waiting at the riverside.",
   },
   {
     id: "venue-plaza-sing",
     name: "Plaza Singapura",
+    station: "Dhoby Ghaut",
     road: "Orchard Road near Handy Road",
-    crowd: "Dhoby Ghaut interchange and the Plaza Singapura entrance",
     roadTip: "Avoid a pickup on Orchard Road and check another legal pickup point with your driver.",
-    crowdTip: "Choose an indoor landmark in the mall so friends can bypass the entrance crowd.",
+  },
+  {
+    id: "venue-bugis", name: "Bugis MRT", station: "Bugis",
+    road: "Victoria Street near Bugis MRT", roadTip: "Check a designated pickup area before booking a car.",
+  },
+  {
+    id: "venue-harbourfront", name: "HarbourFront MRT", station: "HarbourFront",
+    road: "Telok Blangah Road near VivoCity", roadTip: "Use a designated pickup point at VivoCity.",
   },
 ] as const;
 
@@ -35,7 +43,6 @@ type LiveCondition = { title: string; detail: string };
 type LiveConditions = {
   rail: (LiveCondition & { affectedLines?: string[]; affectedSegments?: RailSegment[]; busAdvisory?: { services: string[]; skippedStops: string[] } | null }) | null;
   roads: (LiveCondition & { incident?: { lat: number; lng: number } }) | null;
-  crowd: LiveCondition | null;
   checkedAt: string | null;
 };
 
@@ -43,11 +50,12 @@ const updateTime = new Intl.DateTimeFormat("en-SG", {
   timeZone: "Asia/Singapore", hour: "numeric", minute: "2-digit",
 });
 
-export function TravelOverview({ travel, participants, exit, meetingDate }: {
+export function TravelOverview({ travel, participants, exit, meetingDate, meetupLink }: {
   travel: ConfirmedMeetupView;
   participants: ParticipantPrivateInput[];
   exit?: ReturnType<typeof stationExit>;
   meetingDate?: string;
+  meetupLink?: MeetupLink;
 }) {
   const current = spots.find((spot) => spot.id === travel.venueId);
   const alternate = spots.find((spot) => spot.id !== travel.venueId);
@@ -99,8 +107,10 @@ export function TravelOverview({ travel, participants, exit, meetingDate }: {
     return () => { active = false; };
   }, [open, alternate, travel.meetingTime, participants, scenario]);
 
-  if (!current || !alternate) return null;
   const disruption = travel.disruptionAlert;
+  const areaCrowding = <AreaCrowding key={travel.venueId} venueId={travel.venueId} link={meetupLink}
+    simulated={disruption.active} meetingDate={meetingDate} />;
+  if (!current || !alternate) return areaCrowding;
   const statusLabel = checking ? "Getting LTA status…" : "Live status unavailable";
   const affected = travel.participantCards.filter((person) => person.isDisrupted).map((person) => person.name);
   const matchingComparison = alternateTravel?.scenarioId === scenario ? alternateTravel : undefined;
@@ -134,16 +144,9 @@ export function TravelOverview({ travel, participants, exit, meetingDate }: {
             {disruption.active && <small>{current.road}. {current.roadTip}</small>}
           </div>
         </article>
-        <article className="cv-condition">
-          <div>
-            <span className="cv-condition-label">Crowds</span>
-            <strong>{disruption.active ? "Simulated crowding" : live?.crowd?.title ?? statusLabel}</strong>
-            {!disruption.active && live?.crowd && <small>{live.crowd.detail}</small>}
-            {disruption.active && <small>{current.crowd}. {current.crowdTip}</small>}
-          </div>
-        </article>
+        {areaCrowding}
       </div>
-      {!disruption.active && live?.checkedAt && <small>LTA checked at {updateTime.format(new Date(live.checkedAt))} SGT</small>}
+      {!disruption.active && live?.checkedAt && <small>LTA data received at {updateTime.format(new Date(live.checkedAt))} SGT</small>}
     </section>
     {!disruption.active && live?.rail?.busAdvisory && <section className="cv-bus-transfer" aria-label="Affected buses">
       <div>
@@ -157,7 +160,7 @@ export function TravelOverview({ travel, participants, exit, meetingDate }: {
       </div>
     </section>}
     <BackupDirections participants={participants} exit={exit}
-      destination={current.id === "venue-clarke-quay" ? "Clarke Quay" : "Dhoby Ghaut"}
+      destination={current.station}
       affectedLines={disruption.active ? ["CCL"] : live?.rail?.affectedLines ?? []}
       affectedSegments={live?.rail?.affectedSegments ?? []}
       simulated={disruption.active} roadIncident={live?.roads?.incident} />

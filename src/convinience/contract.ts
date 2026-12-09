@@ -21,6 +21,7 @@ export interface ParticipantPrivateInput {
   maxBudgetCents: number;
   availabilityStart: string;
   availabilityEnd: string;
+  availabilityEndNextDay?: boolean;
   requirements: RequirementTag[];
   preferences: PreferenceTag[];
   shareLiveEta: boolean;

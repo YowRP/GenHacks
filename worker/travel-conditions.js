@@ -1,11 +1,11 @@
 const ltaBase = "https://datamall2.mytransport.sg/ltaodataservice/";
 const travelStations = {
-  "venue-clarke-quay": { name: "Clarke Quay MRT", lat: 1.28861, lng: 103.84667, platforms: [["NEL", "NE5"]] },
-  "venue-plaza-sing": { name: "Dhoby Ghaut MRT", lat: 1.29944, lng: 103.845, platforms: [["NEL", "NE6"], ["NSL", "NS24"], ["CCL", "CC1"]] },
+  "venue-clarke-quay": { name: "Clarke Quay MRT", lat: 1.28861, lng: 103.84667 },
+  "venue-plaza-sing": { name: "Dhoby Ghaut MRT", lat: 1.29944, lng: 103.845 },
+  "venue-bugis": { name: "Bugis MRT", lat: 1.2996382, lng: 103.8571475 },
+  "venue-harbourfront": { name: "HarbourFront MRT", lat: 1.264972, lng: 103.8215803 },
 };
-const crowdLabels = { l: "Low", m: "Moderate", h: "High" };
 const lineLabels = { NEL: "North East Line", NSL: "North South Line", CCL: "Circle Line" };
-const unavailableConditions = { rail: null, roads: null, crowd: null };
 
 async function readLta(endpoint, key) {
   const response = await fetch(ltaBase + endpoint, {
@@ -63,43 +63,22 @@ async function roadConditions(key, station) {
     : { title: "No road incidents reported nearby", detail: `Within 1 km of ${station.name}` };
 }
 
-async function crowdConditions(key, station) {
-  const now = Date.now();
-  const readings = await Promise.allSettled(station.platforms.map(async ([line, code]) => {
-    const value = await readLta("PCDRealTime?TrainLine=" + line, key);
-    const reading = Array.isArray(value) && value.filter((row) => row.Station === code &&
-      Date.parse(row.StartTime) <= now && now - Date.parse(row.EndTime) <= 30 * 60 * 1000 &&
-      Object.hasOwn(crowdLabels, row.CrowdLevel))
-      .sort((a, b) => Date.parse(b.EndTime) - Date.parse(a.EndTime))[0];
-    return reading ? { line, level: crowdLabels[reading.CrowdLevel], end: Date.parse(reading.EndTime) } : null;
-  }));
-  const reported = readings.flatMap((result) => result.status === "fulfilled" && result.value ? [result.value] : []);
-  if (!reported.length) return null;
-  const clock = new Intl.DateTimeFormat("en-SG", { timeZone: "Asia/Singapore", hour: "numeric", minute: "2-digit" });
-  return {
-    title: `${station.name} platform crowds`,
-    detail: reported.map(({ line, level, end }) => {
-      const time = end < now ? ` · Reading ended ${clock.format(end)} SGT` : "";
-      return `${lineLabels[line]}: ${level.toLowerCase()}${time}`;
-    }).join(" · "),
-  };
-}
-
 async function liveTravelConditions(request, env) {
   if (request.method !== "GET") return new Response(null, { status: 405, headers: { Allow: "GET" } });
   const venue = new URL(request.url).searchParams.get("venue");
   if (!Object.hasOwn(travelStations, venue)) return Response.json({ error: "Unknown meetup venue" }, { status: 400 });
   const key = env.LTA_DATAMALL_ACCOUNT_KEY?.trim();
-  if (!key) return Response.json({ ...unavailableConditions, checkedAt: null });
+  if (!key) return Response.json({ rail: null, roads: null, checkedAt: null });
   const station = travelStations[venue];
-  const [rail, roads, crowd] = await Promise.allSettled([
-    railConditions(key), roadConditions(key, station), crowdConditions(key, station),
+  const [rail, roads] = await Promise.allSettled([
+    railConditions(key), roadConditions(key, station),
   ]);
   const result = (response) => response.status === "fulfilled" ? response.value : null;
-  const conditions = { rail: result(rail), roads: result(roads), crowd: result(crowd) };
+  const conditions = { rail: result(rail), roads: result(roads) };
   const hasData = Object.values(conditions).some(Boolean);
   return Response.json({
-    ...conditions, checkedAt: hasData ? new Date().toISOString() : null,
+    ...conditions,
+    checkedAt: hasData ? new Date().toISOString() : null,
   }, { headers: { "Cache-Control": hasData ? "public, max-age=60" : "no-store" } });
 }
 

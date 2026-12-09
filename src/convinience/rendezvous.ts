@@ -5,7 +5,7 @@ export const dhobyExitA = {
   coordinates: [1.298445092, 103.846787972] as [number, number],
 };
 
-export function stationExit(travel: ConfirmedMeetupView) {
+export function stationExit(travel: Pick<ConfirmedMeetupView, "venueId" | "venueName">) {
   return travel.venueId === "venue-plaza-sing" && travel.venueName === dhobyExitA.name
     ? dhobyExitA : undefined;
 }

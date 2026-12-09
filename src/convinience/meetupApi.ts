@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { MapParticipant, ParticipantPrivateInput, PreferenceTag } from "./contract";
 import outingOptions from "./outingOptions.json";
 import mrtNetwork from "./mrtNetwork.json";
+import type crowdAreas from "./crowdAreas.json";
 
 export const stations = Object.keys(mrtNetwork.stations);
 export const defaultStations = ["one-north", "Telok Ayer", "Serangoon"];
@@ -12,15 +13,28 @@ export interface MeetupLink {
   token: string;
 }
 
+export type CrowdLevel = keyof typeof crowdAreas.levels;
+export type CrowdArea = keyof typeof crowdAreas.places | keyof typeof crowdAreas.planningAreas;
+export type CrowdReportCounts = Record<CrowdLevel, number>;
+
+interface AreaCrowdReading {
+  counts: CrowdReportCounts;
+  latest: { level: CrowdLevel; observedAt: number } | null;
+  lastBusyAt: number | null;
+  myLevel: CrowdLevel | null;
+}
+
 export interface MeetupReply {
   startingArea: string;
   availabilityStart: string;
   availabilityEnd: string;
+  availabilityEndNextDay?: boolean;
   preference: PreferenceTag | "";
   maxBudgetCents: number;
   mood?: keyof typeof outingOptions.moods | "";
   interests?: Array<keyof typeof outingOptions.interests>;
   requirements?: Array<keyof typeof outingOptions.requirements>;
+  availableDates?: string[];
 }
 
 export interface MeetupArrival {
@@ -37,8 +51,11 @@ export interface MeetupResult {
   arrivals?: MeetupArrival[];
   venueId?: string;
   meetingDate?: string;
+  finishTime?: string;
   sharedOrigins?: MapParticipant[];
   etaBasis?: "leave_by";
+  travelSource?: "onemap";
+  googlePlaceId?: string;
 }
 
 interface Guest {
@@ -65,13 +82,21 @@ export interface SharedQuickReview {
 interface QuickReviewStatus {
   quickReview?: SharedQuickReview;
   reviewNeedsUpdate?: boolean;
+  quickPlacesConnected?: boolean;
 }
 
-interface GuestStatus extends QuickReviewStatus {
+export interface DatePollStatus {
+  dateOptions?: string[];
+  replyDeadline?: number | null;
+  repliesClosed?: boolean;
+}
+
+export interface GuestStatus extends QuickReviewStatus, DatePollStatus {
   slot: number;
   label: string;
   brief: string;
   outing?: boolean;
+  outingReview?: { selfApproved: boolean; needsUpdate: boolean; blocked?: boolean };
   meetingDate?: string;
   reply: MeetupReply | null;
   result: MeetupResult | null;
@@ -89,6 +114,7 @@ interface OutingStop {
   detailsSource?: string;
   menuSource?: string;
   accessSource?: string;
+  googlePlaceId?: string;
 }
 
 export interface OutingItinerary {
@@ -103,24 +129,77 @@ export interface OutingItinerary {
   rainNote?: string;
   sheltered?: boolean;
   matchedSenses?: Array<keyof typeof outingOptions.interests>;
+  comparison?: {
+    shortestJourney: number;
+    longestJourney: number;
+    matchedGuests: number;
+    guestsWithPreferences: number;
+    checkedMeetupPoints?: number;
+  };
 }
 
 interface OutingPlan extends OutingItinerary {
   rainAlternative?: OutingItinerary | null;
-  revision: { beforeDinner: string; beforeTime: string; beforeTotal: number } | null;
+  revision: { beforeDinner: string; beforeTime: string; beforeTotal: number; beforeStart?: string; beforeFinish?: string } | null;
 }
 
 export interface OutingState {
   date: string;
+  dateOptions?: string[];
+  placesConnected?: boolean;
   version: number;
   publishedVersion: number;
   proposal: OutingPlan | null;
+  blocker?: { reason: string; suggestion: string; searchArea?: string; searchLate?: boolean };
+  alternatives?: { label: string; plan: OutingItinerary }[];
+  myTrip?: { departure?: string | null; venue: string; venueId?: string; meetingTime: string };
   approvals: { label: string; approved: boolean }[];
   selfApproved: boolean;
   everyoneReplied: boolean;
+  needsUpdate?: boolean;
   canRevise?: boolean;
   plannedHostReply?: MeetupReply;
   result: boolean;
+}
+
+export interface GooglePlaceOption {
+  id: string;
+  name: string;
+  address: string;
+  url: string;
+  dinnerTime?: string;
+  finish?: string;
+  credits: { provider: string; url?: string }[];
+}
+
+export type QuickPlaceOption = GooglePlaceOption & ({
+  meetingTime: string;
+  finishTime: string;
+  priceCents: number;
+  reason?: never;
+} | {
+  meetingTime?: never;
+  reason: string;
+});
+
+export interface QuickPlacesResult {
+  status: "ready" | "unavailable";
+  date?: string;
+  areas?: {
+    id: string;
+    name: string;
+    longestJourney: number;
+    items: QuickPlaceOption[];
+  }[];
+  message?: string;
+}
+
+interface OutingPlacesResult {
+  status: "ready" | "unavailable" | "saved";
+  area?: string;
+  items?: GooglePlaceOption[];
+  item?: GooglePlaceOption;
+  message?: string;
 }
 
 interface OutingChange {
@@ -130,19 +209,30 @@ interface OutingChange {
 
 interface SharedApi {
   create: { id: string; host: string; tokens: string[] };
-  host: QuickReviewStatus & {
-    guests: Guest[]; brief: string; result: MeetupResult | null; outing?: boolean; plannedHostReply?: MeetupReply;
+  host: QuickReviewStatus & DatePollStatus & {
+    guests: Guest[]; brief: string; result: MeetupResult | null; outing?: boolean; meetingDate?: string; plannedHostReply?: MeetupReply;
+    dateReplyCounts?: { date: string; available: number }[];
   };
   guest: GuestStatus;
   reply: { ok: true };
+  "reply-deadline": { ok: true };
   confirm: { ok: true };
   "quick-review": { review: SharedQuickReview };
+  "quick-places": QuickPlacesResult;
+  "quick-confirm-place": { status: "saved" | "unavailable"; message?: string };
+  "quick-place-details": OutingPlacesResult;
   outing: OutingState;
   "outing-propose": OutingChange;
   "outing-revise": OutingChange;
+  "outing-select": OutingChange;
+  "outing-places": OutingPlacesResult;
+  "outing-use-place": OutingPlacesResult;
+  "outing-place-details": OutingPlacesResult;
   "outing-use-rain-plan": OutingChange;
   "outing-approve": { ok: true };
   "map-share": { ok: true };
+  "area-crowd": AreaCrowdReading;
+  "area-crowds": { areas: Record<CrowdArea, AreaCrowdReading> };
 }
 
 class MeetupRequestError extends Error {
@@ -154,7 +244,7 @@ class MeetupRequestError extends Error {
 export async function sharedPost<K extends keyof SharedApi>(
   endpoint: K, body: object, signal?: AbortSignal,
 ): Promise<SharedApi[K]> {
-  const timeout = AbortSignal.timeout(10000);
+  const timeout = AbortSignal.timeout(endpoint === "outing-propose" ? 18000 : 10000);
   let response: Response;
   try {
     response = await fetch(`/api/shared/${endpoint}`, {
@@ -168,6 +258,12 @@ export async function sharedPost<K extends keyof SharedApi>(
     throw new MeetupRequestError(0, "Couldn’t reach the meetup service. Try again.");
   }
   if (!response.ok) {
+    if (endpoint === "reply" && (response.status === 400 || response.status === 409)) {
+      const detail = await response.json().catch(() => null) as { error?: unknown } | null;
+      if (typeof detail?.error === "string" && detail.error.length > 0 && detail.error.length <= 240) {
+        throw new MeetupRequestError(response.status, detail.error);
+      }
+    }
     const message = response.status === 403 ? "This meetup link is invalid."
       : response.status === 404 ? "This meetup link has expired or is unavailable."
       : response.status === 409 ? "The meetup changed. Refresh and check its current status."
@@ -254,7 +350,12 @@ export async function loadHost(link: MeetupLink, signal?: AbortSignal) {
 
 export function validReply(reply: MeetupReply) {
   return validTime.test(reply.availabilityStart) && validTime.test(reply.availabilityEnd) &&
-    reply.availabilityStart < reply.availabilityEnd;
+    (Boolean(reply.availabilityEndNextDay) || reply.availabilityStart < reply.availabilityEnd);
+}
+
+export function finishTimeNeedsDay(reply: MeetupReply) {
+  return validTime.test(reply.availabilityStart) && validTime.test(reply.availabilityEnd) &&
+    reply.availabilityEnd <= reply.availabilityStart;
 }
 
 export function validBudget(cents: number) {

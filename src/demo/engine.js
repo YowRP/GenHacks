@@ -148,6 +148,20 @@ export const DEMO_VENUES = [
   },
 ];
 
+export const JOURNEY_VENUES = [
+  ...DEMO_VENUES,
+  {
+    id: "venue-bugis", name: "Bugis MRT station", mrtStation: "Bugis MRT (EW12 / DT14)",
+    indoorSummary: "Meet at Bugis MRT before walking to the National Library Building.",
+    pin: { x: 291, y: 132 }, journeys: {},
+  },
+  {
+    id: "venue-harbourfront", name: "HarbourFront MRT station", mrtStation: "HarbourFront MRT (NE1 / CC29)",
+    indoorSummary: "Take the MRT connection into VivoCity.",
+    pin: { x: 164, y: 247 }, journeys: {},
+  },
+];
+
 const freeQuickMeetupPoint = {
   ...DEMO_VENUES[1],
   name: "Plaza Singapura · Basement 2 MRT link",
@@ -169,6 +183,10 @@ export function parseTimeMinutes(hhmm) {
   return (Number.isFinite(h) ? h : 18) * 60 + (Number.isFinite(m) ? m : 30);
 }
 
+function availabilityEndMinutes(participant) {
+  return parseTimeMinutes(participant.availabilityEnd) + (participant.availabilityEndNextDay ? 1440 : 0);
+}
+
 export function formatMinutesToHHMM(totalMins) {
   const clamped = ((totalMins % 1440) + 1440) % 1440;
   const h = Math.floor(clamped / 60);
@@ -179,10 +197,12 @@ export function formatMinutesToHHMM(totalMins) {
 function getJourneyForParticipant(venue, participant) {
   const origin = participant.startingArea;
   const sample = sampleOrigins.get(origin?.toLowerCase());
-  if (sample) return venue.journeys[sample];
-  const destination = venue.id === "venue-clarke-quay" ? "Clarke Quay" : "Dhoby Ghaut";
+  if (sample && venue.journeys[sample]) return venue.journeys[sample];
+  const destination = venue.mrtStation.split(" MRT")[0];
   const estimate = typicalMrtJourney(origin, destination);
-  if (!estimate) return venue.journeys["col-priya"];
+  if (!estimate && venue.journeys["col-priya"]) return venue.journeys["col-priya"];
+  if (!estimate) return { normalMinutes: 45, disruptedDelayMinutes: 0, backupMinutes: 45, pathPoints: [],
+    lineSummary: `Check transit directions to ${destination}.`, weatherNote: "Allow extra travel time." };
   return {
     ...estimate,
     disruptedDelayMinutes: 0,
@@ -249,7 +269,7 @@ export function computeMeetupPlan({
       for (const p of participants) {
         const journey = getJourneyForParticipant(venue, p);
         const leaveMin = parseTimeMinutes(p.availabilityStart);
-        const endMin = parseTimeMinutes(p.availabilityEnd);
+        const endMin = availabilityEndMinutes(p);
         const earliestArrival = leaveMin + journey.normalMinutes;
         longestJourneyMinutes = Math.max(longestJourneyMinutes, journey.normalMinutes);
 
@@ -348,7 +368,7 @@ export function computeMeetupPlan({
     id: p.id,
     name: p.name,
     role: p.role,
-    availabilityWindow: `${p.availabilityStart}–${p.availabilityEnd}`,
+    availabilityWindow: `${p.availabilityStart}–${p.availabilityEnd}${p.availabilityEndNextDay ? " next day" : ""}`,
     requirements: p.requirements,
     preferences: p.preferences,
     shareLiveEta: Boolean(p.shareLiveEta),
@@ -385,7 +405,7 @@ export function computeQuickMeetup({ occasion, participants }) {
   const timeOutcome = participants.some((person) => person.maxBudgetCents < lowestVenueSpend)
     ? { outcome: "time", minimumSpendCents: lowestVenueSpend } : { outcome: "time" };
   const first = Math.ceil(Math.max(...participants.map((person) => parseTimeMinutes(person.availabilityStart))) / 15) * 15;
-  const last = Math.min(...participants.map((person) => parseTimeMinutes(person.availabilityEnd))) - 60;
+  const last = Math.min(1440, ...participants.map(availabilityEndMinutes)) - 60;
   if (first > last) return timeOutcome;
 
   function planBetween(start, end, venues) {
@@ -432,7 +452,7 @@ export function computeConfirmedMeetup({
   useBackupRoute = false,
   participants = DEMO_PARTICIPANTS,
 } = {}) {
-  const venue = DEMO_VENUES.find((v) => v.id === venueId) || DEMO_VENUES[0];
+  const venue = JOURNEY_VENUES.find((v) => v.id === venueId) || DEMO_VENUES[0];
   const meetMin = parseTimeMinutes(meetingTime);
   const disruptionActive = scenarioId === "rain_mrt_disruption";
 

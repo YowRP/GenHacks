@@ -13,7 +13,7 @@ function hasOneMapAccount(env) {
 async function oneMapToken(env, refresh = false) {
   const email = env.ONEMAP_API_EMAIL?.trim();
   const cached = oneMapSession;
-  if (!refresh && cached?.email === email && cached.expiresAt > Date.now() + 60_000) return cached.token;
+  if (!refresh && cached && cached.email === email && cached.expiresAt > Date.now() + 60_000) return cached.token;
   if (!refresh && env.ONEMAP_ROUTING_TOKEN?.trim()) return env.ONEMAP_ROUTING_TOKEN.trim();
   if (!hasOneMapAccount(env)) return null;
 
@@ -62,7 +62,7 @@ function decodeJourneyPath(encoded) {
   }
 }
 
-async function groupJourney(request, env) {
+async function groupJourney(request, env, routeToken) {
   if (request.method !== "GET") return new Response(null, { status: 405, headers: { Allow: "GET" } });
   const { searchParams } = new URL(request.url);
   const [start, end, date, departure] = ["start", "end", "date", "departure"].map((param) => searchParams.get(param));
@@ -79,22 +79,38 @@ async function groupJourney(request, env) {
   const params = new URLSearchParams({
     start: origin.join(","), end: journeyPoints[end].join(","),
     routeType: "pt", date: [month, dateOfMonth, year].join("-"), time: departure + ":00",
-    mode: "TRANSIT", maxWalkDistance: "1000", numItineraries: "1",
+    mode: "transit", maxWalkDistance: "1000", numItineraries: "1",
   });
-  const requestRoute = (token) => fetch(oneMapBase + "/api/public/routingsvc/route?" + params, {
-    headers: { Authorization: token }, redirect: "error", signal: AbortSignal.timeout(7000),
-  });
+  const routeUrl = new URL(oneMapBase + "/api/public/routingsvc/route?" + params);
+  async function requestRoute(token) {
+    const options = {
+      headers: { Authorization: token, Accept: "application/json" }, redirect: "manual",
+      signal: AbortSignal.any([request.signal, AbortSignal.timeout(10000)]),
+    };
+    const response = await fetch(routeUrl, options);
+    if (![301, 302, 303, 307, 308].includes(response.status)) return response;
+    const location = response.headers.get("Location");
+    const target = location && new URL(location, routeUrl);
+    if (!target || target.origin !== routeUrl.origin || target.href === routeUrl.href) return response;
+    await response.body?.cancel();
+    return fetch(target, options);
+  }
+  let stage = "request";
   try {
-    const token = await oneMapToken(env);
+    const token = routeToken ?? await oneMapToken(env);
     if (!token) return unavailable("auth_failed");
     let response = await requestRoute(token);
-    if ([401, 403].includes(response.status) && hasOneMapAccount(env)) {
+    if ([401, 403].includes(response.status) && !routeToken && hasOneMapAccount(env)) {
       const renewed = await oneMapToken(env, true);
       if (renewed) response = await requestRoute(renewed);
     }
     if ([401, 403].includes(response.status)) return unavailable("auth_failed");
     if (response.status === 404) return unavailable("no_route");
-    if (!response.ok) return unavailable("provider_unavailable");
+    if (!response.ok) {
+      console.warn("OneMap route request returned HTTP status", response.status);
+      return unavailable("provider_unavailable");
+    }
+    stage = "response";
     const data = await response.json();
     const itinerary = data.plan?.itineraries?.[0];
     if (!itinerary || !Number.isFinite(itinerary.duration) || itinerary.duration < 0 ||
@@ -123,7 +139,56 @@ async function groupJourney(request, env) {
       fare: (typeof fare === "string" || typeof fare === "number") && Number.isFinite(Number(fare)) && Number(fare) >= 0 ? Number(fare) : null,
       arrival: Number.isFinite(arrivesAt) && arrivesAt > 0 ? singaporeJourneyClock.format(arrivesAt) : null,
     } }, { headers: { "Cache-Control": "private, max-age=120" } });
-  } catch {
+  } catch (error) {
+    const name = error instanceof Error ? error.name : "Unknown error";
+    const message = error instanceof Error ? error.message : "";
+    const kind = /redirect/i.test(message) ? "redirect"
+      : /header/i.test(message) ? "header"
+        : /dns|resolve|name not resolved/i.test(message) ? "DNS"
+          : /tls|certificate/i.test(message) ? "TLS"
+            : /network|connect|fetch failed/i.test(message) ? "network" : "other";
+    console.warn("OneMap routing failed", stage, name, kind);
     return unavailable("provider_unavailable");
   }
+}
+
+async function checkOutingJourneys(people, date, shortlist, env, token, signal) {
+  const jobs = new Map();
+  const keysByPoint = new Map([...shortlist].map(([end, departures]) => [
+    end, people.map(({ startingArea }, index) => {
+      const start = startingArea.toLowerCase();
+      const departure = departures[index];
+      const key = `${start}|${end}|${departure}`;
+      jobs.set(key, { start, end, departure });
+      return key;
+    }),
+  ]));
+  const durations = new Map();
+  const queue = [...jobs];
+  for (let offset = 0; offset < queue.length && !signal.aborted; offset += 5) {
+    await Promise.all(queue.slice(offset, offset + 5).map(async ([key, { start, end, departure }]) => {
+      const origin = mrtOriginPoints.get(start);
+      const destination = journeyPoints[end];
+      if (origin?.[0] === destination[0] && origin?.[1] === destination[1]) {
+        durations.set(key, 0);
+        return;
+      }
+      const params = new URLSearchParams({ start, end, departure, date });
+      const response = await groupJourney(new Request("https://count-me-in.internal/api/group-journey?" + params, { signal }), env, token);
+      const { journey } = await response.json();
+      if (!journey) return;
+      let duration = journey.minutes;
+      if (time.test(journey.arrival ?? "")) {
+        const elapsed = parseTimeMinutes(journey.arrival) - parseTimeMinutes(departure);
+        duration = Math.max(duration, elapsed < 0 ? elapsed + 1440 : elapsed);
+      }
+      durations.set(key, duration);
+    }));
+  }
+  const checked = new Map();
+  for (const [point, keys] of keysByPoint) {
+    const trips = keys.map((key) => durations.get(key));
+    if (trips.every(Number.isFinite)) checked.set(point, trips);
+  }
+  return checked;
 }

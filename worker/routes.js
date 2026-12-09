@@ -1,11 +1,51 @@
 const stations = Object.keys(mrtNetwork.stations);
 const time = /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/;
 const lifetime = 7 * 24 * 60 * 60 * 1000;
+const crowdReportLifetime = 30 * 60 * 1000;
 const preferences = ["quiet_talk", "less_walking", "near_interchange", "river_or_atrium_vibe"];
 
 const json = (body, status = 200) => Response.json(body, {
   status, headers: { "Cache-Control": "no-store" },
 });
+
+async function readAreaCrowds(db, meetupId, memberId) {
+  const { results } = await db.prepare(`SELECT area, member_id, level, observed_at AS observedAt FROM meetup_area_crowd_reports
+    WHERE meetup_id=? AND observed_at>? ORDER BY observed_at DESC, member_id`)
+    .bind(meetupId, Date.now() - crowdReportLifetime).all();
+  const areaIds = [...Object.keys(crowdAreas.places), ...Object.keys(crowdAreas.planningAreas)];
+  const areas = Object.fromEntries(areaIds.map((area) => [area, {
+    counts: Object.fromEntries(Object.keys(crowdAreas.levels).map((level) => [level, 0])),
+    latest: null, lastBusyAt: null, myLevel: null,
+  }]));
+  for (const { area, level, observedAt, member_id } of results) {
+    if (!Object.hasOwn(areas, area)) continue;
+    const reading = areas[area];
+    reading.counts[level] += 1;
+    reading.latest ??= { level, observedAt };
+    if (level === "busy") reading.lastBusyAt ??= observedAt;
+    if (member_id === memberId) reading.myLevel = level;
+  }
+  return areas;
+}
+
+async function areaCrowdReport(db, { id, area, level }, memberId) {
+  if (typeof area !== "string" || !(Object.hasOwn(crowdAreas.places, area) || Object.hasOwn(crowdAreas.planningAreas, area)) ||
+      (level !== undefined && level !== null && (typeof level !== "string" || !Object.hasOwn(crowdAreas.levels, level)))) {
+    return json({ error: "Choose an area and a valid crowd level." }, 400);
+  }
+  const now = Date.now();
+  if (level === null) {
+    await db.prepare("DELETE FROM meetup_area_crowd_reports WHERE meetup_id=? AND area=? AND member_id=?")
+      .bind(id, area, memberId).run();
+  } else if (level !== undefined) {
+    await db.prepare(`INSERT INTO meetup_area_crowd_reports (meetup_id,area,member_id,level,observed_at)
+      VALUES (?,?,?,?,?) ON CONFLICT (meetup_id,area,member_id) DO UPDATE SET
+      level=excluded.level, observed_at=excluded.observed_at`)
+      .bind(id, area, memberId, level, now).run();
+  }
+  const readings = await readAreaCrowds(db, id, memberId);
+  return json(readings[area]);
+}
 
 async function sharedTravelResult(db, id, meetup, outing, viewerSlot) {
   if (!meetup.result) return null;
@@ -25,14 +65,42 @@ async function sharedTravelResult(db, id, meetup, outing, viewerSlot) {
     arrivals: outing || result.etaBasis === "leave_by" ? result.arrivals?.map(({ label, eta, leaveBy, departureBuffer }, index) => ({
       label, eta, ...(canSeeDeparture.has(index - 1) ? { leaveBy, departureBuffer } : {}),
     })) : result.arrivals,
-    meetingDate: outing?.outing_date,
+    meetingDate: outing?.outing_date ?? result.meetingDate,
+    finishTime: outing?.proposal ? JSON.parse(outing.proposal).plan?.finish : result.finishTime,
     sharedOrigins: results.map(({ slot, ...origin }) => ({
       ...origin, leaveBy: result.arrivals?.[(slot ?? -1) + 1]?.leaveBy ?? null,
     })),
   };
 }
 
-export async function sharedMeetups(request, db) {
+function validOutingDate(value) {
+  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+    Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
+}
+
+function outingDateOptions(outing) {
+  return outing.date_options ? JSON.parse(outing.date_options) : [outing.outing_date];
+}
+
+function replyDeadline(value, dates, now) {
+  if (value === null || value === undefined || value === "") return null;
+  if (typeof value !== "string" || !validOutingDate(value.slice(0, 10)) ||
+      value[10] !== "T" || !time.test(value.slice(11))) return NaN;
+  const deadline = Date.parse(value + ":00+08:00");
+  return deadline > now && deadline <= Date.parse(dates[0] + "T23:59:00+08:00") ? deadline : NaN;
+}
+
+function datePoll(outing, hasPlan) {
+  const dates = outingDateOptions(outing);
+  return {
+    dateOptions: dates,
+    replyDeadline: outing.reply_deadline,
+    repliesClosed: outing.reply_deadline != null && outing.reply_deadline <= Date.now(),
+    meetingDate: hasPlan || dates.length === 1 ? outing.outing_date : undefined,
+  };
+}
+
+export async function sharedMeetups(request, db, env) {
   const path = new URL(request.url).pathname;
   if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
   const raw = await request.text();
@@ -42,26 +110,32 @@ export async function sharedMeetups(request, db) {
   if (!body || typeof body !== "object") return json({ error: "Invalid request" }, 400);
 
   if (path === "/api/shared/create") {
-    const { brief, labels, outingDate } = body;
+    const { brief, labels, outingDate, outingDates } = body;
     if (typeof brief !== "string" || !brief.trim() || brief.length > 500 ||
       !Array.isArray(labels) || labels.length < 1 || labels.length > 5 ||
       !labels.every(label => typeof label === "string" && label.length <= 60)) {
       return json({ error: "Enter a brief and choose one to five guests." }, 400);
     }
-    if (outingDate !== undefined && (typeof outingDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(outingDate) ||
-      !Number.isFinite(Date.parse(outingDate)) || new Date(outingDate).toISOString().slice(0, 10) !== outingDate)) {
-      return json({ error: "Choose a valid outing date." }, 400);
+    const requested = outingDates ?? (outingDate === undefined ? undefined : [outingDate]);
+    if (requested !== undefined && (!Array.isArray(requested) || requested.length < 1 || requested.length > 3 ||
+        !requested.every(validOutingDate) || new Set(requested).size !== requested.length)) {
+      return json({ error: "Choose one to three distinct outing dates." }, 400);
     }
+    const dates = requested ? [...requested].sort() : undefined;
+    const now = Date.now();
+    const deadline = dates ? replyDeadline(body.replyDeadline, dates, now) : null;
+    if (Number.isNaN(deadline)) return json({ error: "Choose a future deadline on or before the first outing date." }, 400);
+    const expiry = Math.max(now + lifetime, dates ? Date.parse(dates.at(-1) + "T23:59:00+08:00") + 2 * 86400000 : 0);
     const id = crypto.randomUUID();
     const host = crypto.randomUUID();
     const tokens = labels.map(() => crypto.randomUUID());
     await db.batch([
       db.prepare("INSERT INTO meetups (id,owner_token,brief,expires_at) VALUES (?,?,?,?)")
-        .bind(id, host, brief.trim(), Date.now() + lifetime),
+        .bind(id, host, brief.trim(), expiry),
       ...labels.map((label, slot) => db.prepare("INSERT INTO meetup_guests (meetup_id,slot,token,label) VALUES (?,?,?,?)")
         .bind(id, slot, tokens[slot], label)),
-      ...(outingDate ? [db.prepare("INSERT INTO meetup_outings(meetup_id,outing_date) VALUES (?,?)")
-        .bind(id, outingDate)] : []),
+      ...(dates ? [db.prepare("INSERT INTO meetup_outings(meetup_id,outing_date,date_options,reply_deadline) VALUES (?,?,?,?)")
+        .bind(id, dates[0], dates.length > 1 ? JSON.stringify(dates) : null, deadline)] : []),
     ]);
     return json({ id, host, tokens });
   }
@@ -72,7 +146,7 @@ export async function sharedMeetups(request, db) {
   if (!meetup) return json({ error: "This link has expired or is unavailable." }, 404);
   const outing = await db.prepare("SELECT * FROM meetup_outings WHERE meetup_id=?").bind(body.id).first();
   if (path.startsWith("/api/shared/outing")) {
-    return outing ? outingReview(path, body, db, meetup, outing) : json({ error: "This meetup has no outing draft." }, 404);
+    return outing ? outingReview(path, body, db, meetup, outing, env) : json({ error: "This meetup has no outing draft." }, 404);
   }
 
   if (path === "/api/shared/quick-review") {
@@ -86,12 +160,28 @@ export async function sharedMeetups(request, db) {
     const { results } = await db.prepare("SELECT slot,label,token,reply FROM meetup_guests WHERE meetup_id=? ORDER BY slot")
       .bind(body.id).all();
     const { saved, current } = quickReviewStatus(meetup);
-    const plannedHostReply = outing?.proposal ? JSON.parse(outing.proposal).hostReply : saved?.hostReply;
+    const draft = outing?.proposal ? JSON.parse(outing.proposal) : null;
+    const plannedHostReply = outing ? draft?.hostReply : saved?.hostReply;
+    const poll = outing ? datePoll(outing, draft?.plan) : undefined;
+    const dateReplyCounts = poll?.dateOptions.length > 1 ? poll.dateOptions.map((date) => ({
+      date, available: results.filter(({ reply }) => reply && JSON.parse(reply).availableDates?.includes(date)).length,
+    })) : undefined;
     return json({ brief: meetup.brief, result: await sharedTravelResult(db, body.id, meetup, outing, -1),
-      outing: Boolean(outing), plannedHostReply, quickReview: current?.review, reviewNeedsUpdate: Boolean(saved && !current),
+      outing: Boolean(outing), ...poll, dateReplyCounts, plannedHostReply, quickReview: current?.review,
+      quickPlacesConnected: !outing && Boolean(env?.GOOGLE_PLACES_API_KEY?.trim()),
+      reviewNeedsUpdate: Boolean(saved && !current),
       guests: results.map(({ reply, ...guest }) => ({
         ...guest, replyReceived: Boolean(reply),
       })) });
+  }
+
+  if (path === "/api/shared/reply-deadline") {
+    if (!outing || body.token !== meetup.owner_token) return json({ error: "Only the host can change the reply deadline." }, 403);
+    const deadline = replyDeadline(body.deadline, outingDateOptions(outing), Date.now());
+    if (Number.isNaN(deadline)) return json({ error: "Choose a future deadline on or before the first outing date." }, 400);
+    const changed = await db.prepare(`UPDATE meetup_outings SET reply_deadline=? WHERE meetup_id=?
+      AND EXISTS (SELECT 1 FROM meetups WHERE id=? AND result IS NULL)`).bind(deadline, body.id, body.id).run();
+    return changed.meta.changes ? json({ ok: true }) : json({ error: "This outing is already confirmed." }, 409);
   }
 
   if (path === "/api/shared/confirm") {
@@ -138,6 +228,22 @@ export async function sharedMeetups(request, db) {
   const guest = isHost ? null : await db.prepare("SELECT slot,label,reply FROM meetup_guests WHERE meetup_id=? AND token=?")
     .bind(body.id, body.token).first();
 
+  if (["/api/shared/quick-places", "/api/shared/quick-confirm-place", "/api/shared/quick-place-details"].includes(path)) {
+    if ((!isHost && !guest) || (path === "/api/shared/quick-confirm-place" && !isHost)) {
+      return json({ error: "Only the host can confirm a meetup place." }, 403);
+    }
+    if (outing) return json({ error: "Use the outing review for this plan." }, 409);
+    return quickPlaces(path, body, db, meetup, env);
+  }
+
+  if (path === "/api/shared/area-crowd" || path === "/api/shared/area-crowds") {
+    if (!isHost && !guest) return json({ error: "Invalid meetup link." }, 403);
+    if (!meetup.result) return json({ error: "Confirm the meetup before sharing crowd reports." }, 409);
+    const memberId = guest ? "guest-" + guest.slot : "host";
+    if (path === "/api/shared/area-crowds") return json({ areas: await readAreaCrowds(db, body.id, memberId) });
+    return areaCrowdReport(db, body, memberId);
+  }
+
   if (path === "/api/shared/map-share") {
     if (!isHost && !guest) return json({ error: "Invalid meetup link." }, 403);
     if (!meetup.result) return json({ error: "Confirm the meetup before sharing a station." }, 409);
@@ -159,20 +265,27 @@ export async function sharedMeetups(request, db) {
   if (!guest) return json({ error: "Invalid guest link." }, 403);
   if (path === "/api/shared/guest") {
     const { saved, current } = quickReviewStatus(meetup);
+    const outingDraft = outing?.proposal ? JSON.parse(outing.proposal) : null;
     return json({
-      slot: guest.slot, label: guest.label, brief: meetup.brief, outing: Boolean(outing), meetingDate: outing?.outing_date,
+      slot: guest.slot, label: guest.label, brief: meetup.brief, outing: Boolean(outing),
+      ...(outing ? datePoll(outing, outingDraft?.plan) : {}),
+      outingReview: outingDraft || outing?.published_version > 0 ? {
+        selfApproved: Boolean(JSON.parse(outing.approvals)["guest" + guest.slot]),
+        needsUpdate: !outingDraft, blocked: Boolean(outingDraft?.blocker),
+      } : undefined,
       reply: guest.reply ? JSON.parse(guest.reply) : null,
       quickReview: current?.review, reviewNeedsUpdate: Boolean(saved && !current),
+      quickPlacesConnected: !outing && Boolean(env?.GOOGLE_PLACES_API_KEY?.trim()),
       result: await sharedTravelResult(db, body.id, meetup, outing, guest.slot),
     });
   }
   if (path !== "/api/shared/reply") return json({ error: "Not found" }, 404);
-  const payload = cleanReply(body, Boolean(outing));
-  if (!payload) return json({ error: "Check your station, time, budget and preferences." }, 400);
-  const reply = JSON.stringify(payload);
+  const { reply, error } = parseReply(body, outing ? outingDateOptions(outing) : undefined);
+  if (error) return json({ error }, 400);
   const saved = await db.prepare(`UPDATE meetup_guests SET reply=? WHERE meetup_id=? AND token=? AND
-    EXISTS (SELECT 1 FROM meetups WHERE id=? AND result IS NULL)`)
-    .bind(reply, body.id, body.token, body.id).run();
-  if (!saved.meta.changes) return json({ error: "The organiser already confirmed this meetup." }, 409);
+    EXISTS (SELECT 1 FROM meetups WHERE id=? AND result IS NULL) AND NOT EXISTS (
+      SELECT 1 FROM meetup_outings WHERE meetup_id=? AND reply_deadline <= ?)`)
+    .bind(JSON.stringify(reply), body.id, body.token, body.id, body.id, Date.now()).run();
+  if (!saved.meta.changes) return json({ error: "Replies are closed for this meetup." }, 409);
   return json({ ok: true });
 }

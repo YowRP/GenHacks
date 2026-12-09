@@ -1,14 +1,22 @@
 import type { ReactNode } from "react";
-import type { SharedQuickReview } from "./meetupApi";
+import type { MeetupLink, SharedQuickReview } from "./meetupApi";
+import { QuickMeetupPlaces } from "./QuickMeetupPlaces";
 
 const dollars = new Intl.NumberFormat("en-SG", {
   style: "currency", currency: "SGD", currencyDisplay: "narrowSymbol", minimumFractionDigits: 0, maximumFractionDigits: 2,
 });
 
-export function QuickMeetupReview({ review, needsUpdate, confirmed, children }: {
+export function QuickMeetupReview({ review, needsUpdate, confirmed, sectionId, link, placesConnected, isHost = false,
+  placesDisabled = false, onPlaceConfirmed, children }: {
   review?: SharedQuickReview;
   needsUpdate?: boolean;
   confirmed?: boolean;
+  sectionId?: string;
+  link: MeetupLink;
+  placesConnected?: boolean;
+  isHost?: boolean;
+  placesDisabled?: boolean;
+  onPlaceConfirmed?: () => void;
   children?: ReactNode;
 }) {
   if (confirmed && !review?.issues.length) return null;
@@ -20,13 +28,15 @@ export function QuickMeetupReview({ review, needsUpdate, confirmed, children }: 
     api: "1", query: proposal.coordinates.join(","),
   });
 
-  return <section className="cv-card cv-quick-review">
+  return <section className="cv-card cv-quick-review" id={sectionId} tabIndex={sectionId ? -1 : undefined}>
     <div className="cv-card-head">
       <h2>{confirmed ? "Why this meeting point?" : "Shared meetup plan"}</h2>
     </div>
     {!review && <p role="status">A reply changed. The host can share a new recommendation.</p>}
+    {review && placesConnected && !confirmed && <QuickMeetupPlaces key={review.version} link={link}
+      version={review.version} host={isHost} disabled={placesDisabled} onConfirmed={onPlaceConfirmed} />}
     {issues.length > 0 && <div className="cv-slim-result">
-      {!confirmed && <h3>What’s blocking the plan</h3>}
+      {!confirmed && <h3>{placesConnected ? "Limits of the built-in options" : "What’s blocking the plan"}</h3>}
       {issues.map((issue) => issue.kind === "time"
         ? <p key={issue.kind}><strong>Availability and travel.</strong> There’s no shared hour after allowing time to get there.</p>
         : <p key={issue.kind}><strong>Budget.</strong>{" "}
@@ -42,6 +52,7 @@ export function QuickMeetupReview({ review, needsUpdate, confirmed, children }: 
         : "Try a different time for a free meeting point, or review your own budget if you have room to change it."}
     </p>}
     {proposal && !confirmed && <div className="cv-rec-primary">
+      {placesConnected && <p className="cv-quick-place-source">{free ? "Free meetup option" : "Sample meetup option"}</p>}
       <h3>{proposal.venue}</h3>
       <p><strong>{proposal.meetingTime} SGT</strong> · {proposal.station}</p>
       <p>{free ? "Free meeting point. Travel and any purchases are separate."

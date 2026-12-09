@@ -17,6 +17,8 @@ For live travel conditions, add an [LTA DataMall Account Key](https://datamall.l
 
 For dated OneMap routes, set a server-side `ONEMAP_ROUTING_TOKEN` or the project's `ONEMAP_API_EMAIL` and `ONEMAP_API_PASSWORD` in the same private file. OneMap tokens last three days. The server can renew a token when account credentials are configured. [OneMap routing and authentication](https://www.onemap.gov.sg/apidocs/authentication)
 
+For live restaurant discovery, add `GOOGLE_PLACES_API_KEY` to the same private file and to the hosted app’s server-side secrets. Enable Places API (New) on the key. The planner searches near the outing area and offers a replacement when the returned hours and price fit the group’s constraints. [Google Places API setup](https://developers.google.com/maps/documentation/places/web-service/get-api-key)
+
 ## Rehearse the five-person outing
 
 1. Create an **Activity and meal** outing for a Saturday with four guests. Open each guest link in a separate tab.

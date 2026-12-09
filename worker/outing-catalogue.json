@@ -11,6 +11,18 @@
       "venueId": "venue-clarke-quay",
       "meetup": "Clarke Quay Central",
       "rainNote": "Both venues are indoors. The riverside walk may be exposed, so allow extra time in heavy rain."
+    },
+    "bugis": {
+      "venueId": "venue-bugis",
+      "meetup": "Bugis MRT station",
+      "rainNote": "Both stops are indoors. Allow extra time for the walk between the National Library Building and Bugis Junction in rain."
+    },
+    "harbourfront": {
+      "venueId": "venue-harbourfront",
+      "meetup": "HarbourFront MRT station",
+      "shelteredMeetup": "HarbourFront MRT station",
+      "rainNote": "The rooftop is outdoors. If the weather turns, check the indoor alternative.",
+      "shelteredNote": "Take the MRT connection into VivoCity. Both stops are on Level 3."
     }
   },
   "activities": [
@@ -121,6 +133,72 @@
       "note": "The group meets at Clarke Quay Central, then walks to the museum. Admission varies by eligibility and exhibition.",
       "source": "https://www.visitsingapore.com/neighbourhood/featured-neighbourhood/civic-district/asians-civilisations-museum/",
       "detailsSource": "https://www.nhb.gov.sg/acm/visit/admissions"
+    },
+    {
+      "id": "bugis-book-havens",
+      "area": "bugis",
+      "name": "Book Havens of Bras Basah",
+      "place": "Central Public Library · Immersive Room",
+      "minutes": 35,
+      "fromMeetup": 10,
+      "cost": 0,
+      "hours": [["10:00", "21:00"]],
+      "moods": ["explore"],
+      "interests": ["sights"],
+      "preferences": ["near_interchange"],
+      "requirements": [],
+      "note": "A self-guided exhibition with immersive projections. Check library closures and holiday hours before visiting.",
+      "source": "https://exhibitions.nlb.gov.sg/book-havens-of-bras-basah-curiocity/about/"
+    },
+    {
+      "id": "bugis-news-gallery",
+      "area": "bugis",
+      "name": "The News Gallery",
+      "place": "National Library Building · Level 11",
+      "minutes": 40,
+      "fromMeetup": 12,
+      "cost": 0,
+      "hours": [["10:00", "21:00"]],
+      "moods": ["explore", "relaxed"],
+      "interests": ["sights"],
+      "preferences": [],
+      "requirements": [],
+      "note": "Browse the permanent exhibition together. Check the National Library’s holiday hours before visiting.",
+      "source": "https://exhibitions.nlb.gov.sg/current-exhibitions/"
+    },
+    {
+      "id": "harbourfront-sky-park",
+      "area": "harbourfront",
+      "name": "Sky Park and harbour views",
+      "place": "VivoCity · Level 3",
+      "minutes": 30,
+      "fromMeetup": 12,
+      "cost": 0,
+      "hours": [["10:00", "21:00"]],
+      "moods": ["relaxed", "explore"],
+      "interests": ["sights"],
+      "preferences": ["river_or_atrium_vibe"],
+      "requirements": [],
+      "note": "Outdoor, self-guided stop. Access can change with weather and events.",
+      "source": "https://www.vivocity.com.sg/tourist/"
+    },
+    {
+      "id": "harbourfront-reading-lounge",
+      "area": "harbourfront",
+      "name": "Harbourfront Library and reading lounge",
+      "place": "VivoCity · Level 3",
+      "minutes": 35,
+      "fromMeetup": 12,
+      "cost": 0,
+      "hours": [["11:00", "21:00"]],
+      "moods": ["relaxed"],
+      "interests": ["sights"],
+      "preferences": ["less_walking"],
+      "requirements": ["step_free_venues"],
+      "sheltered": true,
+      "note": "Browse together at library volume. Seating and holiday opening are subject to availability.",
+      "source": "https://www.vivocity.com.sg/stores/library-at-harbourfront/",
+      "accessSource": "https://www.nlb.gov.sg/main/main/-/media/NLBMedia/Documents/Visit-Us/Libraries/HBPL/Harbourfront-Library-Wheel-Chair-Route-MRT-File.pdf"
     }
   ],
   "meals": [
@@ -193,6 +271,41 @@
       "requirements": ["vegetarian_meal"],
       "note": "The mall lists a plant-based menu. Confirm current hours and prices with the bistro before setting off.",
       "source": "https://www.fareastmalls.com.sg/en/clarke-quay-central/discover/riverside-dining"
+    },
+    {
+      "id": "bugis-malaysia-boleh",
+      "area": "bugis",
+      "name": "Malaysian hawker meal",
+      "place": "Malaysia Boleh! · Bugis Junction #03-30",
+      "minutes": 35,
+      "transfer": { "bugis-book-havens": 10, "bugis-news-gallery": 12 },
+      "cost": 1200,
+      "hours": [["09:30", "21:00"]],
+      "moods": [],
+      "interests": ["taste"],
+      "preferences": [],
+      "requirements": [],
+      "note": "The budget uses an estimated main and drink. Stall prices, last orders and dietary options vary.",
+      "source": "https://www.malaysiaboleh.com.sg/",
+      "detailsSource": "https://www.capitaland.com/sg/malls/bugisjunction/en/stores/malaysia-boleh-.html"
+    },
+    {
+      "id": "harbourfront-food-republic",
+      "area": "harbourfront",
+      "name": "Food Republic hawker meal",
+      "place": "Food Republic · VivoCity #03-01",
+      "minutes": 35,
+      "transfer": { "harbourfront-sky-park": 7, "harbourfront-reading-lounge": 4 },
+      "cost": 1300,
+      "hours": [["10:00", "22:00"]],
+      "moods": [],
+      "interests": ["taste"],
+      "preferences": ["less_walking"],
+      "requirements": [],
+      "sheltered": true,
+      "note": "The budget uses an estimated main and drink. Check stall hours, seating and dietary options on the day.",
+      "source": "https://foodrepublic.com.sg/our-concepts/",
+      "detailsSource": "https://www.vivocity.com.sg/stores/food-republic/"
     }
   ]
 }

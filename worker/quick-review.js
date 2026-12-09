@@ -6,22 +6,24 @@ function quickReviewStatus(meetup) {
   };
 }
 
-async function publishQuickReview(db, meetup, body) {
-  if (meetup.result) return json({ error: "This meetup was already confirmed." }, 409);
-  const hostReply = cleanReply(body.reply ?? {});
-  if (!hostReply) return json({ error: "Check your station, time and budget." }, 400);
+async function quickReviewPeople(db, id, hostReply) {
   const { results: guests } = await db.prepare(
     "SELECT label,reply FROM meetup_guests WHERE meetup_id=? ORDER BY slot",
-  ).bind(body.id).all();
-  if (!guests.length || guests.some(({ reply }) => !reply)) {
-    return json({ error: "Wait for everyone’s reply before sharing a review." }, 409);
-  }
-
-  const people = [{ ...hostReply, name: "Host" }, ...guests.map(({ label, reply }) => ({
+  ).bind(id).all();
+  if (!guests.length || guests.some(({ reply }) => !reply)) return null;
+  return [{ ...hostReply, name: "Host" }, ...guests.map(({ label, reply }) => ({
     ...JSON.parse(reply), name: label,
   }))].map((person) => ({
     ...person, requirements: [], preferences: person.preference ? [person.preference] : [],
   }));
+}
+
+async function publishQuickReview(db, meetup, body) {
+  if (meetup.result) return json({ error: "This meetup was already confirmed." }, 409);
+  const hostReply = cleanReply(body.reply ?? {});
+  if (!hostReply) return json({ error: "Check your station, time and budget." }, 400);
+  const people = await quickReviewPeople(db, body.id, hostReply);
+  if (!people) return json({ error: "Wait for everyone’s reply before sharing a review." }, 409);
   const plan = computeQuickMeetup({ occasion: meetup.brief, participants: people });
   const issues = [];
   if (plan.outcome === "time") issues.push({ kind: "time" });
@@ -61,8 +63,12 @@ async function confirmQuickReview(db, meetup, body) {
   if (!current?.travel || body.reviewVersion !== current.review.version || meetup.result) {
     return json({ error: "This review has changed. Refresh before confirming." }, 409);
   }
+  return saveConfirmedQuickMeetup(db, body.id, current.review.version, current.travel);
+}
+
+async function saveConfirmedQuickMeetup(db, id, version, travel) {
   const updated = await db.prepare("UPDATE meetups SET result=? WHERE id=? AND quick_version=? AND result IS NULL")
-    .bind(JSON.stringify(current.travel), body.id, current.review.version).run();
+    .bind(JSON.stringify(travel), id, version).run();
   if (!updated.meta.changes) return json({ error: "This review has changed. Refresh before confirming." }, 409);
   return json({ ok: true });
 }

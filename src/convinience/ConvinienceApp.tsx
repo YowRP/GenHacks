@@ -20,19 +20,31 @@ const maxCompanions = 5;
 
 const profileKey = "convinience.personal.v1";
 
-function loadPeople() {
+const samplePresets = [
+  { href: "#sample/solo", label: "Sample 1 · Solo trip", startingStations: ["one-north"] },
+  {
+    href: "#sample/five", label: "Sample 2 · Five people",
+    startingStations: ["one-north", "Serangoon", "Tampines", "Jurong East", "Punggol"],
+    availability: { availabilityStart: "17:30", availabilityEnd: "21:00" },
+  },
+] as const;
+type SamplePreset = typeof samplePresets[number];
+
+function loadPeople(preset?: SamplePreset) {
   const people: ParticipantPrivateInput[] = Array.from({ length: maxCompanions + 1 }, (_, index) => {
     const sample = INITIAL_PARTICIPANTS[index % INITIAL_PARTICIPANTS.length];
     return {
       ...sample,
+      ...(preset && "availability" in preset ? preset.availability : null),
       id: index === 0 ? sample.id : `companion-${index}`,
       name: index === 0 ? "You" : `Friend ${index}`,
-      startingArea: defaultStations[index % defaultStations.length],
+      startingArea: preset?.startingStations[index] ?? defaultStations[index % defaultStations.length],
       requirements: [],
       preferences: [],
       shareLiveEta: true,
     };
   });
+  if (preset) return people;
   try {
     const saved = JSON.parse(localStorage.getItem(profileKey) ?? "null");
     if (saved && stations.includes(saved.startingArea) && validTime.test(saved.availabilityStart) &&
@@ -64,17 +76,22 @@ async function post<T>(endpoint: string, body: object, signal?: AbortSignal): Pr
 
 export function ConvinienceApp() {
   const fragment = useMeetupFragment();
-  return fragment === "#sample" ? <SamplePlanner /> : <SharedMeetup key={fragment} fragment={fragment} />;
+  const preset = samplePresets.find(({ href }) => href === fragment);
+  return preset || fragment === "#sample"
+    ? <SamplePlanner key={fragment} preset={preset} />
+    : <SharedMeetup key={fragment} fragment={fragment} />;
 }
 
-function SamplePlanner() {
-  const [people, setPeople] = useState(loadPeople);
-  const [size, setSize] = useState(1);
-  const [groupType, setGroupType] = useState<GroupType>("solo");
+function SamplePlanner({ preset }: { preset?: SamplePreset }) {
+  const [people, setPeople] = useState(() => loadPeople(preset));
+  const [size, setSize] = useState<number>(preset?.startingStations.length ?? 1);
+  const [groupType, setGroupType] = useState<GroupType>(size === 1 ? "solo" : "friends");
+  const [meetingDate] = useState(() => preset && new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Singapore" })
+    .format(new Date(Date.now() + 86_400_000)));
   const [occasion, setOccasion] = useState("Casual meetup");
   const [place, setPlace] = useState("Any venue");
   const [budget, setBudget] = useState(3000);
-  const [participants, setParticipants] = useState(() => people.slice(0, 1));
+  const [participants, setParticipants] = useState(() => people.slice(0, size));
   const [plan, setPlan] = useState<PlanResponse>();
   const [travel, setTravel] = useState<ConfirmedMeetupView>();
   useEffect(() => {
@@ -113,6 +130,7 @@ function SamplePlanner() {
   }
 
   useEffect(() => {
+    if (preset) return;
     const { startingArea, availabilityStart, availabilityEnd } = people[0];
     if (!validTime.test(availabilityStart) || !validTime.test(availabilityEnd) ||
       availabilityStart >= availabilityEnd) return;
@@ -121,7 +139,7 @@ function SamplePlanner() {
     } catch {
       // Saving is optional when browser storage is unavailable.
     }
-  }, [people]);
+  }, [people, preset]);
 
   useEffect(() => {
     if (!canSearch) return;
@@ -170,20 +188,42 @@ function SamplePlanner() {
     }
   }
 
+  const recommendationPanel = recommendation ? (
+    <>
+      <div className="cv-rec-primary">
+        <h3>{recommendation.venueName}</h3>
+        <p className="cv-slim-time">{recommendation.meetingTime} SGT</p>
+        <p>{recommendation.mrtStation} · {recommendation.longestJourneyMinutes} min longest trip</p>
+        <p>{worksForEveryone ? (size === 1 ? "You can get there on time and have an hour at the venue." : "Everyone can arrive on time and has an hour together.") : "No option in this window works for everyone."}</p>
+      </div>
+      <button className="cv-btn-primary" disabled={pending || !worksForEveryone}
+        onClick={() => void updateTravel("normal_evening")}>
+        {preset ? "Open sample map" : "Confirm meetup"} <ArrowRight size={16} aria-hidden="true" />
+      </button>
+    </>
+  ) : !error && budgetValid && <p role="status">{canSearch ? "Finding a place and time…" : "There’s no shared one-hour window. Check the group’s availability."}</p>;
+
   return (
     <div className="cv-shell cv-slim">
       <MeetupHeader sample />
+      <nav className="cv-journey-nav cv-sample-nav" aria-label="Meetup samples">
+        {samplePresets.map(({ href, label }) => (
+          <a key={href} href={href} aria-current={preset?.href === href ? "page" : undefined}>{label}</a>
+        ))}
+      </nav>
       {error && <p className="cv-banner-error" role="alert">{error}</p>}
       <main className="cv-grid">
         {travel && showTravel ? <>
-          <TravelPanel travel={travel} participants={participants} pending={pending} updateTravel={updateTravel} />
+          <TravelPanel travel={travel} participants={participants} pending={pending} updateTravel={updateTravel} meetingDate={meetingDate} />
           <button className="cv-btn-secondary" disabled={pending} onClick={() => {
             history.replaceState(null, "", "/" + location.search + location.hash);
             setShowTravel(false);
           }}>Back to meetup planner</button>
         </> : <section className="cv-card">
           <div className="cv-card-head"><h2>Pick a place and time</h2></div>
-          <p>Start with your MRT station and available time. Add the people you’re meeting. Travel times are sample estimates.</p>
+          <p>{preset ? "This sample is ready to try. You can edit the stations, times and budget below."
+            : "Start with your MRT station and available time. Add the people you’re meeting. Travel times are sample estimates."}</p>
+          {preset && recommendationPanel}
           <div className="cv-group-inputs">
             <fieldset disabled={pending}>
               <legend>Who’s going?</legend>
@@ -234,7 +274,7 @@ function SamplePlanner() {
               }} />
             </fieldset>
           </div>
-          <p>Your station and availability are remembered on this browser.</p>
+          {!preset && <p>Your station and availability are remembered on this browser.</p>}
           <div className="cv-group-inputs">
             {participants.map((person) => (
               <fieldset key={person.id} disabled={pending}>
@@ -251,20 +291,7 @@ function SamplePlanner() {
               </fieldset>
             ))}
           </div>
-          {recommendation ? (
-            <>
-              <div className="cv-rec-primary">
-                <h3>{recommendation.venueName}</h3>
-                <p className="cv-slim-time">{recommendation.meetingTime} SGT</p>
-                <p>{recommendation.mrtStation} · {recommendation.longestJourneyMinutes} min longest trip</p>
-                <p>{worksForEveryone ? (size === 1 ? "You can get there on time and have an hour at the venue." : "Everyone can arrive on time and has an hour together.") : "No option in this window works for everyone."}</p>
-              </div>
-              <button className="cv-btn-primary" disabled={pending || !worksForEveryone}
-                onClick={() => void updateTravel("normal_evening")}>
-                Confirm meetup <ArrowRight size={16} aria-hidden="true" />
-              </button>
-            </>
-          ) : !error && budgetValid && <p role="status">{canSearch ? "Finding a place and time…" : "There’s no shared one-hour window. Check the group’s availability."}</p>}
+          {!preset && recommendationPanel}
         </section>}
       </main>
       <MrtDataCredit />

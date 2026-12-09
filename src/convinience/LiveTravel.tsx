@@ -5,6 +5,8 @@ import type { ConfirmedMeetupView, ParticipantPrivateInput } from "./contract";
 const destinations = {
   "venue-clarke-quay": { station: "Clarke Quay MRT Station", lat: 1.28861, lng: 103.84667 },
   "venue-plaza-sing": { station: "Dhoby Ghaut MRT Station", lat: 1.29944, lng: 103.845 },
+  "venue-bugis": { station: "Bugis MRT Station", lat: 1.2996382, lng: 103.8571475 },
+  "venue-harbourfront": { station: "HarbourFront MRT Station", lat: 1.264972, lng: 103.8215803 },
 };
 
 export function LiveTravel({ travel, participants }: {

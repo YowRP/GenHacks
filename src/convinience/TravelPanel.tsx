@@ -1,11 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { TravelOverview, jumpTo } from "./TravelOverview";
 import { SingaporeRailMapLink } from "./RailDisruptionMap";
-import { GroupJourneyMap } from "./GroupJourneyMap";
 import { LiveTravel } from "./LiveTravel";
 import { routeToMeetingPoint, stationExit } from "./rendezvous";
+import type { MeetupLink } from "./meetupApi";
 import type { ConfirmedMeetupView, MapParticipant, ParticipantLiveCard, ParticipantPrivateInput, ScenarioId } from "./contract";
+
+const GroupJourneyMap = lazy(() => import("./GroupJourneyMap").then(({ GroupJourneyMap }) => ({ default: GroupJourneyMap })));
 
 function delayedEta(backupEta: string, savings: number) {
   const [hours, minutes] = backupEta.split(":").map(Number);
@@ -38,18 +40,19 @@ function RouteComparison({ person, meetingTime, exit }: {
   );
 }
 
-export function TravelPanel({ travel, participants, pending, updateTravel, overviewParticipants = participants, mapParticipants, meetingDate, children }: {
+export function TravelPanel({ travel, participants, pending, updateTravel, overviewParticipants = participants,
+  mapParticipants, meetingDate, meetupLink, planActions, children }: {
   travel: ConfirmedMeetupView;
   participants: ParticipantPrivateInput[];
   pending: boolean;
   overviewParticipants?: ParticipantPrivateInput[];
   mapParticipants?: MapParticipant[];
   meetingDate?: string;
+  meetupLink?: MeetupLink;
+  planActions?: ReactNode;
   children?: ReactNode;
   updateTravel: (scenario: ScenarioId, useBackupRoute?: boolean) => Promise<void>;
 }) {
-  const heading = useRef<HTMLHeadingElement>(null);
-  useEffect(() => heading.current?.focus(), []);
   const affected = travel.participantCards.filter((person) => person.isDisrupted);
   const canSelectBackup = affected.some((person) => person.backupRouteSummary && !person.usingBackupRoute);
   const backupSelected = affected.some((person) => person.usingBackupRoute);
@@ -72,21 +75,22 @@ export function TravelPanel({ travel, participants, pending, updateTravel, overv
   }, [travel, participants, overviewParticipants]);
 
   return (
-    <section className="cv-card" aria-labelledby="cv-travel-heading">
-      <div className="cv-card-head">
-        <h2 id="cv-travel-heading" ref={heading} tabIndex={-1}>Get to your meetup</h2>
+    <div className="cv-travel-panel">
+      <Suspense fallback={<div className="cv-journey-map cv-journey-map-loading" role="status">Loading the group journey map…</div>}>
+        <GroupJourneyMap travel={travel} participants={mapParticipants ?? participants}
+          meetingDate={meetingDate} sharingControls={children} />
+      </Suspense>
+      <div className="cv-card cv-travel-support">
+        <TravelOverview travel={overview} participants={overviewParticipants} exit={exit} meetingDate={meetingDate} meetupLink={meetupLink} />
+        {planActions}
+        <div className="cv-map-actions">
+          <SingaporeRailMapLink />
+          {!disruption.active && (
+            <button className="cv-btn-secondary" disabled={pending}
+              onClick={() => void updateTravel("rain_mrt_disruption")}>Try a disruption example</button>
+          )}
+        </div>
       </div>
-      <p><strong>{travel.venueName}</strong> · {travel.meetingTime} SGT · {travel.mrtStation}</p>
-      <p className="cv-map-actions"><a className="cv-travel-map-link" href="#cv-group-journey" onClick={jumpTo}>
-        View group journey map
-      </a><SingaporeRailMapLink /></p>
-      <TravelOverview travel={overview} participants={overviewParticipants} exit={exit} meetingDate={meetingDate} />
-      {!disruption.active && (
-        <button className="cv-btn-secondary" disabled={pending}
-          onClick={() => void updateTravel("rain_mrt_disruption")}>Try a disruption example</button>
-      )}
-      <GroupJourneyMap travel={travel} participants={mapParticipants ?? participants}
-        meetingDate={meetingDate} sharingControls={children} />
       <LiveTravel key={travel.venueId} travel={travel} participants={participants} />
       <details className="cv-details" open={disruption.active || undefined}>
         <summary>Disruption demo and sample routes</summary>
@@ -128,6 +132,6 @@ export function TravelPanel({ travel, participants, pending, updateTravel, overv
           ))}
         </ul>
       </details>
-    </section>
+    </div>
   );
 }
