@@ -1,5 +1,12 @@
 function quickReviewStatus(meetup) {
   const saved = meetup.quick_review ? JSON.parse(meetup.quick_review) : null;
+  if (saved) {
+    saved.review.issues = saved.review.issues.filter(({ kind }) => kind === "time");
+    if (saved.review.proposal?.estimatedSpendCents !== 0) {
+      saved.review.proposal = null;
+      saved.travel = null;
+    }
+  }
   return {
     saved,
     current: saved?.review.version === meetup.quick_version ? saved : null,
@@ -20,18 +27,14 @@ async function quickReviewPeople(db, id, hostReply) {
 
 async function publishQuickReview(db, meetup, body) {
   if (meetup.result) return json({ error: "This meetup was already confirmed." }, 409);
-  const hostReply = cleanReply(body.reply ?? {});
-  if (!hostReply) return json({ error: "Check your station, time and budget." }, 400);
+  const { reply: hostReply, error } = parseReply(body.reply ?? {});
+  if (error) return json({ error }, 400);
   const people = await quickReviewPeople(db, body.id, hostReply);
   if (!people) return json({ error: "Wait for everyone’s reply before sharing a review." }, 409);
   const plan = computeQuickMeetup({ occasion: meetup.brief, participants: people });
   const issues = [];
   if (plan.outcome === "time") issues.push({ kind: "time" });
-  if (plan.minimumSpendCents !== undefined) issues.push({
-    kind: "budget", minimumSpendCents: plan.minimumSpendCents, fitsSchedule: plan.outcome === "budget",
-  });
-
-  const option = plan.option;
+  const option = plan.option?.estimatedSpendCents === 0 ? plan.option : null;
   const proposal = option ? {
     venue: option.venueName,
     station: option.mrtStation,

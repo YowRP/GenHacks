@@ -273,13 +273,16 @@ function ReplyFields({ value, disabled, onChange, legend, outing = false, dates,
             </select>
           </label>}
         </div>
-        {outing && <>
+        {outing ? <>
           <OutingChoices title="Interests (optional)" options={outingOptions.interests} selected={value.interests ?? []}
             onChange={(interests) => onChange({ ...value, interests })} />
           <OutingChoices title="Your essential venue and meal requirements" options={outingOptions.requirements} selected={value.requirements ?? []}
             description="Select only what you personally need. The group’s plan will respect every selected requirement."
             onChange={(requirements) => onChange({ ...value, requirements })} />
-        </>}
+        </> : <OutingChoices title="Dietary requirements (optional)" options={outingOptions.quickDietaryRequirements}
+          description="Select what you personally need. The group sees the combined filters."
+          selected={value.dietaryRequirements ?? []}
+          onChange={(dietaryRequirements) => onChange({ ...value, dietaryRequirements })} />}
       </fieldset>
     </div>
   );
@@ -360,8 +363,10 @@ function readHostReply(storageKey: string): MeetupReply | undefined {
   return undefined;
 }
 
-function quickReplySignature({ startingArea, availabilityStart, availabilityEnd, availabilityEndNextDay, preference, maxBudgetCents }: MeetupReply) {
-  return JSON.stringify([startingArea, availabilityStart, availabilityEnd, Boolean(availabilityEndNextDay), preference, maxBudgetCents]);
+function quickReplySignature({ startingArea, availabilityStart, availabilityEnd, availabilityEndNextDay, preference, maxBudgetCents,
+  dietaryRequirements = [] }: MeetupReply) {
+  return JSON.stringify([startingArea, availabilityStart, availabilityEnd, Boolean(availabilityEndNextDay), preference, maxBudgetCents,
+    [...dietaryRequirements].sort()]);
 }
 
 function ReplyDeadline({ deadline, closed }: { deadline?: number | null; closed?: boolean }) {
@@ -573,7 +578,7 @@ function HostMeetup({ link }: { link: MeetupLink }) {
         isHost placesDisabled={!ready || pending || hostEdits || Boolean(status.error)} onPlaceConfirmed={status.refresh}>
         {review?.proposal && !result && <button className="cv-btn-primary"
           disabled={pending || hostEdits || Boolean(status.error)} onClick={() => void confirm()}>
-          {review.proposal.estimatedSpendCents === 0 ? "Confirm free meetup" : "Confirm meetup"}
+          Confirm free meetup
         </button>}
       </QuickMeetupReview>}
       {result && <>

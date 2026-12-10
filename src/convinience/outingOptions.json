@@ -16,5 +16,11 @@
     "step_free_venues": "Step-free venues",
     "vegetarian_meal": "Vegetarian meal available",
     "halal_certified": "Halal-certified meal venue"
+  },
+  "quickDietaryRequirements": {
+    "vegetarian": "Vegetarian options",
+    "vegan": "Vegan options",
+    "halal": "Halal-certified restaurant",
+    "allergy": "Food allergy or cross-contact concern"
   }
 }

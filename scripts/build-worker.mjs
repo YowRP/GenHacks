@@ -9,6 +9,7 @@ assets["/travel"] = assets["/"];
 const routes = (await readFile("worker/routes.js", "utf8")).replace("export async function", "async function");
 const quickReview = await readFile("worker/quick-review.js", "utf8");
 const quickPlacesSource = await readFile("worker/quick-places.js", "utf8");
+const quickDietarySources = JSON.parse(await readFile("worker/quick-dietary-sources.json", "utf8"));
 const travelConditions = await readFile("worker/travel-conditions.js", "utf8");
 const outing = await readFile("worker/outing-review.js", "utf8");
 const outingPlanner = await readFile("worker/outing-planner.js", "utf8");
@@ -26,9 +27,10 @@ const journeyPoints = JSON.parse(await readFile("src/convinience/journeyPoints.j
 await mkdir("dist/server", { recursive: true });
 await writeFile("dist/server/index.js", [
   "const mrtNetwork = " + JSON.stringify(mrtNetwork) + ";",
-  mrtEstimates, engine, routes, quickReview, quickPlacesSource, outing, outingPlanner, outingPlacesSource, travelConditions, groupJourney,
+  mrtEstimates, engine, routes, quickReview, outing, outingPlanner, outingPlacesSource, quickPlacesSource, travelConditions, groupJourney,
   "const outingCatalogue = " + JSON.stringify(outingCatalogue) + ";",
   "const outingOptions = " + JSON.stringify(outingOptions) + ";",
+  "const quickDietarySources = " + JSON.stringify(quickDietarySources) + ";",
   "const crowdAreas = " + JSON.stringify(crowdAreas) + ";",
   "const journeyPoints = " + JSON.stringify(journeyPoints) + ";",
 ].join("\n") + "\nconst assets = " + JSON.stringify(assets) + `;

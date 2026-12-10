@@ -1783,6 +1783,7 @@ body {
 .cv-google-attribution [translate="no"] { white-space: nowrap; }
 .cv-quick-places { border-color: var(--cv-line); background: var(--cv-subtle); }
 .cv-quick-places-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5rem; }
+.cv-quick-places-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
 .cv-quick-places-head h3, .cv-quick-place-area h4 { margin: 0; }
 .cv-quick-place-area { margin-top: 1rem; padding-top: .8rem; border-top: 1px solid var(--cv-line); }
 .cv-quick-place-area > p, .cv-quick-place-area li > p { margin: 0; }
@@ -1790,7 +1791,11 @@ body {
 .cv-quick-place-area ul { grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); }
 .cv-quick-place-area li { align-content: start; }
 .cv-quick-place-area li[data-fit="true"] { border-top: 3px solid var(--cv-gold); }
-.cv-quick-place-source { font-weight: 600; }
+.cv-place-dietary-checks { width: 100%; padding: .5rem; border-radius: .35rem; background: var(--cv-paper); }
+.cv-place-dietary-checks summary { cursor: pointer; font-weight: 700; }
+.cv-place-dietary-checks p { margin: .4rem 0; }
+.cv-place-dietary-checks label { display: flex; align-items: start; gap: .5rem; font-weight: 600; }
+.cv-place-dietary-checks input { flex: none; }
 .cv-quick-confirmed-place { display: grid; justify-items: start; gap: .35rem; }
 .cv-quick-confirmed-place h2, .cv-quick-confirmed-place p { margin: 0; }
 .cv-outing-trip-check { margin-block: .85rem; }

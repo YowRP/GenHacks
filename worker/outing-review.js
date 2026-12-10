@@ -12,7 +12,15 @@ function parseReply(body, dates) {
   }
   const reply = { startingArea, availabilityStart, availabilityEnd, preference, maxBudgetCents,
     ...(availabilityEndNextDay ? { availabilityEndNextDay } : {}) };
-  if (!dates) return { reply };
+  if (!dates) {
+    const { dietaryRequirements = [] } = body;
+    if (!validOutingTags(dietaryRequirements, outingOptions.quickDietaryRequirements)) {
+      return { error: "Choose your dietary requirements from the list." };
+    }
+    return { reply: { ...reply, ...(dietaryRequirements.length > 0 && {
+      dietaryRequirements: [...new Set(dietaryRequirements)].sort(),
+    }) } };
+  }
 
   const { mood = "", interests = [], requirements = [], availableDates } = body;
   if (dates.length > 1 && (!Array.isArray(availableDates) || availableDates.length > dates.length ||

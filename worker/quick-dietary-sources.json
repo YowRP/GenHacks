@@ -1,0 +1,71 @@
+[
+  {
+    "name": "Flavours by Sauté",
+    "outlet": "Funan",
+    "venueId": "venue-clarke-quay",
+    "postalCode": "179105",
+    "unit": "B1-30",
+    "halalCheckedOn": "2026-12-09",
+    "menu": "https://www.capitaland.com/sg/malls/funan/en/stores/flavours-by-saute.html",
+    "menuRequirements": ["vegetarian", "vegan"]
+  },
+  {
+    "name": "DaXi",
+    "outlet": "Plaza Singapura",
+    "venueId": "venue-plaza-sing",
+    "postalCode": "238839",
+    "unit": "B1-08",
+    "halalCheckedOn": "2026-12-09"
+  },
+  {
+    "name": "The Soup Spoon",
+    "outlet": "Bugis Junction",
+    "venueId": "venue-bugis",
+    "postalCode": "188021",
+    "unit": "B1-03C",
+    "halalCheckedOn": "2026-12-09"
+  },
+  {
+    "name": "Sanook Kitchen",
+    "outlet": "VivoCity",
+    "venueId": "venue-harbourfront",
+    "postalCode": "098585",
+    "unit": "B2-23C",
+    "halalCheckedOn": "2026-12-09"
+  },
+  {
+    "name": "Encik Tan",
+    "outlet": "VivoCity",
+    "venueId": "venue-harbourfront",
+    "postalCode": "098585",
+    "unit": "B2-45",
+    "halalCheckedOn": "2026-12-09"
+  },
+  {
+    "name": "Grand Konak",
+    "postalCode": "179023",
+    "unit": "01-05",
+    "halalClaim": {
+      "label": "Restaurant lists halal ingredients · outlet certification needs checking",
+      "url": "https://www.grandkonak.com.sg/"
+    }
+  },
+  {
+    "name": "Loong Dim Sum",
+    "postalCode": "048823",
+    "unit": "Level 1",
+    "halalClaim": {
+      "label": "Restaurant describes its dishes as halal · outlet certification needs checking",
+      "url": "https://loongds.com/"
+    }
+  },
+  {
+    "name": "Malayan Settlement",
+    "postalCode": "179021",
+    "unit": "01-03",
+    "halalClaim": {
+      "label": "Mall reports halal certification · current directory listing needs checking",
+      "url": "https://www.capitaland.com/sg/en/shop/malls/stores/malayan-settlement.html"
+    }
+  }
+]

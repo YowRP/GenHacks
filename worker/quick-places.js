@@ -1,6 +1,23 @@
 const quickPlaceRadius = 0.0045;
 const quickPlaceWalkMinutes = 12;
 const quickPlaceDuration = 60;
+const quickGoogleFields = [...googlePlaceFields, "types"];
+const quickHalalDirectory = "https://halal.muis.gov.sg/halal/establishments";
+
+function quickHalalCheckIsRecent(source, date) {
+  const daysSinceCheck = (Date.parse(date) - Date.parse(source.halalCheckedOn)) / 86400000;
+  return daysSinceCheck >= 0 && daysSinceCheck <= 14;
+}
+
+function quickOutletMatches(place, source) {
+  const plainName = (name) => name.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const placeName = plainName(place.displayName?.text ?? "");
+  const sourceName = plainName(source.name);
+  const address = place.formattedAddress ?? "";
+  return (placeName === sourceName || placeName.startsWith(sourceName + " ")) &&
+    address.match(/\b\d{6}\b/g)?.includes(source.postalCode) &&
+    new RegExp(`(?:^|[^A-Z0-9])${source.unit}(?![A-Z0-9])`, "i").test(address);
+}
 
 function quickPlacesContext(people, requestedDate, now) {
   const singaporeTime = new Date(now + 8 * 3600000).toISOString();
@@ -20,22 +37,58 @@ function quickPlacesContext(people, requestedDate, now) {
     };
   }).sort((first, second) => first.longestJourney - second.longestJourney);
   const date = requestedDate ?? (areas.some((area) => area.firstToday <= last) ? today : tomorrow);
-  return { date, last, budget: Math.min(...people.map((person) => person.maxBudgetCents)),
+  const dietary = [...new Set(people.flatMap((person) => person.dietaryRequirements ?? []))];
+  return { date, last, dietary, budget: Math.min(...people.map((person) => person.maxBudgetCents)),
     areas: areas.map((area) => ({ ...area, first: date === today ? area.firstToday : area.firstTomorrow })) };
+}
+
+function quickPlaceDietaryChecks(place, { dietary, date }) {
+  const source = dietary.length > 0 ? quickDietarySources.find((entry) => quickOutletMatches(place, entry)) : undefined;
+  const types = Array.isArray(place.types) ? place.types : [];
+  const vegan = source?.menuRequirements?.includes("vegan") || types.includes("vegan_restaurant");
+  const vegetarian = vegan || types.includes("vegetarian_restaurant") || place.servesVegetarianFood === true;
+  if (dietary.includes("vegetarian") && !vegetarian && place.servesVegetarianFood === false) return null;
+  const halalChecked = dietary.includes("halal") && Boolean(source && quickHalalCheckIsRecent(source, date));
+  const matched = { vegetarian, vegan, halal: halalChecked, allergy: false };
+  const evidence = [];
+  if (dietary.includes("halal")) {
+    if (halalChecked) evidence.push({ label: "Exact outlet checked in the MUIS directory", url: quickHalalDirectory, date: source.halalCheckedOn });
+    else if (source?.halalClaim) evidence.push(source.halalClaim);
+  }
+  if (source?.menu && dietary.some((requirement) => source.menuRequirements.includes(requirement))) {
+    evidence.push({ label: "Vegetarian and vegan options listed by the outlet directory", url: source.menu });
+  } else if ((dietary.includes("vegetarian") && vegetarian) || (dietary.includes("vegan") && vegan)) {
+    evidence.push({ label: "Dietary options listed by Google Maps" });
+  }
+  return { dietaryChecks: dietary.filter((requirement) => !matched[requirement]), dietaryEvidence: evidence,
+    ...(halalChecked && { halalChecked: true }) };
 }
 
 function quickPlaceMatch(place, area, context, requestedTime) {
   const { latitude, longitude } = place.location ?? {};
   if (place.businessStatus !== "OPERATIONAL" || !Number.isFinite(latitude) || !Number.isFinite(longitude) ||
       Math.abs(latitude - area.centre[0]) > quickPlaceRadius || Math.abs(longitude - area.centre[1]) > quickPlaceRadius) return null;
-  const price = place.priceRange?.endPrice;
-  const priceCents = Number(price?.units ?? 0) * 100 + (price?.nanos ?? 0) / 1e7;
-  if (price?.currencyCode !== "SGD" || !Number.isFinite(priceCents) || priceCents <= 0) {
-    return { reason: "Google Maps has no usable price range. Check with the restaurant." };
+  const diet = quickPlaceDietaryChecks(place, context);
+  if (!diet) return null;
+  const price = (money) => {
+    const cents = Number(money?.units ?? 0) * 100 + (money?.nanos ?? 0) / 1e7;
+    return money?.currencyCode === "SGD" && Number.isFinite(cents) && cents >= 0 ? cents : undefined;
+  };
+  const priceCents = price(place.priceRange?.endPrice);
+  const lowerPrice = price(place.priceRange?.startPrice);
+  if (!priceCents) {
+    return { ...diet, reason: "Google Maps has no usable price range. Check with the restaurant." };
   }
-  if (priceCents > context.budget) return { reason: "The listed price range exceeds the group’s budget." };
+  const priceStartCents = lowerPrice !== undefined && lowerPrice <= priceCents ? lowerPrice : undefined;
+  const pricing = { priceCents, priceStartCents };
+  if (priceCents > context.budget) return {
+    ...pricing, ...diet,
+    reason: priceStartCents > context.budget
+      ? "Even the low end is above at least one person’s budget cap."
+      : "The high end is above at least one person’s budget cap. Some orders may still cost less.",
+  };
   if (!Array.isArray(place.currentOpeningHours?.periods ?? place.regularOpeningHours?.periods)) {
-    return { reason: "Opening hours are unavailable for this restaurant." };
+    return { ...pricing, ...diet, reason: "Opening hours are unavailable for this restaurant." };
   }
 
   const allowedTime = requestedTime ? parseTimeMinutes(requestedTime) : undefined;
@@ -44,27 +97,43 @@ function quickPlaceMatch(place, area, context, requestedTime) {
     const finish = meeting + quickPlaceDuration;
     if (meeting >= area.first && meeting <= context.last && meeting + quickPlaceWalkMinutes >= parseTimeMinutes(open) &&
         finish <= parseTimeMinutes(close)) {
-      return { meetingTime: formatMinutesToHHMM(meeting), finishTime: formatMinutesToHHMM(finish), priceCents };
+      return { meetingTime: formatMinutesToHHMM(meeting), finishTime: formatMinutesToHHMM(finish), ...pricing, ...diet };
     }
   }
-  return { reason: "The listed opening hours don’t overlap enough with the group’s schedule." };
+  return { ...pricing, ...diet, reason: "The listed opening hours don’t overlap enough with the group’s schedule." };
 }
 
 async function searchQuickArea(key, area, context) {
   const [latitude, longitude] = area.centre;
-  const result = await googlePlaceRequest(key, "places:searchText", googlePlaceFields.map((field) => "places." + field), {
-    textQuery: `restaurants near ${area.name}, Singapore`, pageSize: 8, languageCode: "en", regionCode: "SG",
-    locationRestriction: { rectangle: {
+  const diet = context.dietary;
+  const restriction = diet.includes("vegan") ? " with vegan options" : diet.includes("vegetarian") ? " with vegetarian options" : "";
+  const category = diet.includes("halal") ? "halal restaurants" : "restaurants";
+  const search = (textQuery, pageSize) => googlePlaceRequest(key, "places:searchText", quickGoogleFields.map((field) => "places." + field), {
+    textQuery, pageSize, languageCode: "en", regionCode: "SG", locationRestriction: { rectangle: {
       low: { latitude: latitude - quickPlaceRadius, longitude: longitude - quickPlaceRadius },
       high: { latitude: latitude + quickPlaceRadius, longitude: longitude + quickPlaceRadius },
     } },
   });
-  const places = Array.isArray(result.places) ? result.places : [];
+  const checked = quickDietarySources.filter((entry) => entry.venueId === area.venue.id &&
+    ((diet.includes("halal") && quickHalalCheckIsRecent(entry, context.date)) ||
+     entry.menuRequirements?.some((requirement) => diet.includes(requirement))));
+  const affordability = context.budget <= 2500 ? "affordable " : "";
+  const [broad, ...specific] = await Promise.allSettled([
+    search(`${affordability}${category}${restriction} near ${area.name}, Singapore`, 12),
+    ...checked.map((entry) => search(`${entry.name} ${entry.outlet} Singapore ${entry.postalCode}`, 1)),
+  ]);
+  const selected = specific.flatMap((result, index) => result.status === "fulfilled" && Array.isArray(result.value.places)
+    ? result.value.places.filter((place) => quickOutletMatches(place, checked[index])) : []);
+  if (broad.status === "rejected" && !selected.length) throw broad.reason;
+  const broadPlaces = broad.status === "fulfilled" && Array.isArray(broad.value.places) ? broad.value.places : [];
+  const places = [...new Map([...selected, ...broadPlaces].map((place) => [place.id, place])).values()];
   return places.flatMap((place) => {
     const item = publicGooglePlace(place);
     const match = item && quickPlaceMatch(place, area, context);
     return match ? [{ ...item, ...match }] : [];
-  }).sort((first, second) => Number(Boolean(second.meetingTime)) - Number(Boolean(first.meetingTime)));
+  }).sort((first, second) => Number(Boolean(second.halalChecked)) - Number(Boolean(first.halalChecked)) ||
+    Number(Boolean(second.meetingTime)) - Number(Boolean(first.meetingTime)) ||
+    (first.dietaryChecks?.length ?? 0) - (second.dietaryChecks?.length ?? 0));
 }
 
 async function quickPlaces(path, body, db, meetup, env) {
@@ -95,10 +164,15 @@ async function quickPlaces(path, body, db, meetup, env) {
           typeof meetingTime !== "string" || !time.test(meetingTime)) {
         return json({ status: "unavailable", message: "This option has expired. Search again for a current time." });
       }
-      const place = await googlePlaceRequest(key, "places/" + encodeURIComponent(placeId), googlePlaceFields);
+      const place = await googlePlaceRequest(key, "places/" + encodeURIComponent(placeId), quickGoogleFields);
       const match = place.id === placeId && quickPlaceMatch(place, area, context, meetingTime);
       if (!match?.meetingTime) return json({ status: "unavailable", message: match?.reason ??
-        "This place is no longer available in the chosen area." });
+        "This place no longer matches the group’s requirements for this area." });
+      const verified = body.verifiedDietaryChecks ?? [];
+      if (!validOutingTags(verified, outingOptions.quickDietaryRequirements) ||
+          !match.dietaryChecks.every((requirement) => verified.includes(requirement))) {
+        return json({ status: "unavailable", message: "Check the outstanding dietary requirements before confirming this place." });
+      }
 
       const meeting = parseTimeMinutes(match.meetingTime);
       const saved = await saveConfirmedQuickMeetup(db, body.id, current.review.version, {
@@ -127,7 +201,7 @@ async function quickPlaces(path, body, db, meetup, env) {
       Number(first.items.some((item) => item.meetingTime)));
     const missingAreas = eligible.length - areas.length;
     if (!areas.length) return json({ status: "unavailable", message: "Google Places couldn’t load restaurant options. Try again." });
-    return json({ status: "ready", date: context.date, areas, ...(missingAreas > 0 && {
+    return json({ status: "ready", date: context.date, dietaryRequirements: context.dietary, areas, ...(missingAreas > 0 && {
       message: "Some areas couldn’t load. Search again to retry.",
     }) });
   } catch (error) {

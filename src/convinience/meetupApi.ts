@@ -31,6 +31,7 @@ export interface MeetupReply {
   availabilityEndNextDay?: boolean;
   preference: PreferenceTag | "";
   maxBudgetCents: number;
+  dietaryRequirements?: QuickDietaryRequirement[];
   mood?: keyof typeof outingOptions.moods | "";
   interests?: Array<keyof typeof outingOptions.interests>;
   requirements?: Array<keyof typeof outingOptions.requirements>;
@@ -65,7 +66,7 @@ interface Guest {
   replyReceived: boolean;
 }
 
-type MeetupIssue = { kind: "time" } | { kind: "budget"; minimumSpendCents: number; fitsSchedule: boolean };
+type MeetupIssue = { kind: "time" };
 
 export interface SharedQuickReview {
   version: number;
@@ -172,19 +173,28 @@ export interface GooglePlaceOption {
   credits: { provider: string; url?: string }[];
 }
 
-export type QuickPlaceOption = GooglePlaceOption & ({
+export type QuickDietaryRequirement = keyof typeof outingOptions.quickDietaryRequirements;
+
+export type QuickPlaceOption = GooglePlaceOption & {
+  priceStartCents?: number;
+  halalChecked?: true;
+  dietaryEvidence?: { label: string; url?: string; date?: string }[];
+} & ({
   meetingTime: string;
   finishTime: string;
   priceCents: number;
+  dietaryChecks: QuickDietaryRequirement[];
   reason?: never;
 } | {
   meetingTime?: never;
+  priceCents?: number;
   reason: string;
 });
 
 export interface QuickPlacesResult {
   status: "ready" | "unavailable";
   date?: string;
+  dietaryRequirements?: QuickDietaryRequirement[];
   areas?: {
     id: string;
     name: string;
@@ -363,7 +373,7 @@ export function validBudget(cents: number) {
 }
 
 export function participant(id: string, name: string, reply: MeetupReply): ParticipantPrivateInput {
-  const { preference, ...details } = reply;
+  const { preference, dietaryRequirements: _dietaryRequirements, ...details } = reply;
   return {
     ...details, id, name, role: "", requirements: [],
     preferences: preference ? [preference] : [], shareLiveEta: true, liveStatus: "",
