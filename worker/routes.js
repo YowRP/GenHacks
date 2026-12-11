@@ -271,7 +271,7 @@ export async function sharedMeetups(request, db, env) {
       ...(outing ? datePoll(outing, outingDraft?.plan) : {}),
       outingReview: outingDraft || outing?.published_version > 0 ? {
         selfApproved: Boolean(JSON.parse(outing.approvals)["guest" + guest.slot]),
-        needsUpdate: !outingDraft, blocked: Boolean(outingDraft?.blocker),
+        needsUpdate: !outingDraft, blocked: Boolean(outingDraft?.blocker), voting: Boolean(outingDraft?.ballots),
       } : undefined,
       reply: guest.reply ? JSON.parse(guest.reply) : null,
       quickReview: current?.review, reviewNeedsUpdate: Boolean(saved && !current),

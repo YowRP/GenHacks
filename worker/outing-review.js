@@ -57,12 +57,13 @@ function laterStartMinutes(request) {
   return Number(match?.[1] ?? 0);
 }
 
-async function saveOutingDraft(db, id, version, draft, date = null) {
+async function saveOutingDraft(db, id, version, draft, date = null, expectedProposal = null) {
   const updated = await db.prepare(`UPDATE meetup_outings SET version=version+1,
     published_version=published_version+?,proposal=?,approvals='{}',outing_date=COALESCE(?,outing_date)
-    WHERE meetup_id=? AND version=? AND EXISTS (SELECT 1 FROM meetups WHERE id=? AND result IS NULL)`)
-    .bind(draft.plan ? 1 : 0, JSON.stringify(draft), date, id, version, id).run();
-  return updated.meta.changes ? json({ ok: true }) : json({ error: "A reply changed. Refresh before proposing again." }, 409);
+    WHERE meetup_id=? AND version=? AND (? IS NULL OR proposal=?)
+      AND EXISTS (SELECT 1 FROM meetups WHERE id=? AND result IS NULL)`)
+    .bind(draft.plan ? 1 : 0, JSON.stringify(draft), date, id, version, expectedProposal, expectedProposal, id).run();
+  return updated.meta.changes ? json({ ok: true }) : json({ error: "The group’s responses changed. Refresh before trying again." }, 409);
 }
 
 async function outingReview(path, body, db, meetup, outing, env) {
@@ -73,7 +74,8 @@ async function outingReview(path, body, db, meetup, outing, env) {
   if (!self) return json({ error: "Invalid meetup link." }, 403);
   const key = isHost ? "host" : "guest" + self.slot;
   const proposal = outing.proposal ? JSON.parse(outing.proposal) : null;
-  const votes = JSON.parse(outing.approvals);
+  const approvals = JSON.parse(outing.approvals);
+  const voting = outingVotingStatus(proposal, guests, key);
   const dates = outingDateOptions(outing);
   if (path === "/api/shared/outing") {
     const blocker = proposal?.blocker;
@@ -85,22 +87,32 @@ async function outingReview(path, body, db, meetup, outing, env) {
       placesConnected: Boolean(env?.GOOGLE_PLACES_API_KEY?.trim()),
       blocker: blocker ? { ...blocker, searchArea } : undefined,
       alternatives: (proposal?.alternatives ?? []).map(({ label, plan }) => ({ label, plan })),
+      voting, voteDecision: proposal?.voteDecision,
       myTrip: proposal?.travel ? {
         departure: proposal.travel.arrivals?.[isHost ? 0 : self.slot + 1]?.leaveBy,
         venue: proposal.travel.venue, venueId: proposal.travel.venueId, meetingTime: proposal.travel.meetingTime,
       } : undefined,
       approvals: ["Host", ...guests.map((guest) => guest.label)].map((label, index) => ({
-        label, approved: Boolean(votes[index === 0 ? "host" : "guest" + guests[index - 1].slot]),
+        label, approved: Boolean(approvals[index === 0 ? "host" : "guest" + guests[index - 1].slot]),
       })),
-      selfApproved: Boolean(votes[key]), canRevise: Boolean(proposal?.plan && proposal.hostReply), needsUpdate: !proposal && outing.published_version > 0,
+      selfApproved: Boolean(approvals[key]), canRevise: Boolean(proposal?.plan && proposal.hostReply), needsUpdate: !proposal && outing.published_version > 0,
       ...(isHost && proposal?.hostReply ? { plannedHostReply: proposal.hostReply } : {}), everyoneReplied: guests.every((guest) => guest.reply),
       result: Boolean(meetup.result) });
+  }
+  if (voting && path === "/api/shared/outing-use-place") {
+    return json({ error: "Publish the group’s choice before replacing the restaurant." }, 409);
   }
   if (path === "/api/shared/outing-places" || path === "/api/shared/outing-use-place" || path === "/api/shared/outing-place-details") {
     return outingPlaces(path, body, { db, meetup, outing, proposal, isHost, guests, dates, env });
   }
   if (meetup.result || !Number.isSafeInteger(body.version) || body.version !== outing.version) {
     return json({ error: "The plan changed. Refresh before reviewing it." }, 409);
+  }
+  if (path === "/api/shared/outing-vote" || path === "/api/shared/outing-publish-vote") {
+    return voteOnOuting(path, body, { db, outing, proposal, voting, key, isHost });
+  }
+  if (voting && (path !== "/api/shared/outing-propose" || body.mode !== "original")) {
+    return json({ error: "Publish the group’s choice before reviewing the itinerary." }, 409);
   }
   if (path === "/api/shared/outing-propose" || path === "/api/shared/outing-revise" ||
       path === "/api/shared/outing-use-rain-plan" || path === "/api/shared/outing-select") {
@@ -174,7 +186,10 @@ async function outingReview(path, body, db, meetup, outing, env) {
         ...alternative, label: alternative.plan.total < nextPlan.total ? "Lower cost" : "Another eligible plan",
       })),
     ] : option.alternatives ?? [];
-    return saveOutingDraft(db, body.id, body.version, { plan: nextPlan, travel: option.travel, alternatives, hostReply: host }, selectedDate);
+    return saveOutingDraft(db, body.id, body.version, {
+      plan: nextPlan, travel: option.travel, alternatives, hostReply: host,
+      ...(!changing && alternatives.length > 0 && { ballots: {} }),
+    }, selectedDate);
   }
   if (path !== "/api/shared/outing-approve" || !proposal?.plan) return json({ error: "No current proposal." }, 409);
   const [approved] = await db.batch([

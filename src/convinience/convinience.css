@@ -1824,6 +1824,12 @@ body {
 }
 .cv-outing-options-grid h3, .cv-outing-options-grid p { margin: 0; }
 .cv-outing-options-grid button { justify-self: start; }
+.cv-outing-ballot h4 { margin: 0; }
+.cv-outing-ballot details > summary { cursor: pointer; }
+.cv-outing-ballot .cv-outing-options-grid > section[data-selected="true"] {
+  border-color: var(--cv-gold);
+  background: var(--cv-subtle);
+}
 .cv-outing-revision-actions { display: flex; flex-wrap: wrap; gap: .25rem .65rem; }
 
 .cv-outing-stops {

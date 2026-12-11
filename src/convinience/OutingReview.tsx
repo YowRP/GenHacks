@@ -1,7 +1,7 @@
 import { useCallback, useState } from "react";
 import type { ReactNode } from "react";
 import { finishTimeNeedsDay, sharedPost, useMeetupStatus, validBudget, validReply } from "./meetupApi";
-import type { MeetupLink, MeetupReply, OutingItinerary } from "./meetupApi";
+import type { MeetupLink, MeetupReply, OutingItinerary, OutingVotingState } from "./meetupApi";
 import outingOptions from "./outingOptions.json";
 import { useTravelWeather } from "./useTravelWeather";
 import { OutingTripCheck } from "./OutingTripCheck";
@@ -50,6 +50,50 @@ function ItineraryStops({ itinerary, restaurant }: { itinerary: OutingItinerary;
   </ol>;
 }
 
+function GroupVote({ choices, voting, isHost, disabled, onVote, onPublish }: {
+  choices: { label: string; plan: OutingItinerary }[];
+  voting: OutingVotingState;
+  isHost: boolean;
+  disabled: boolean;
+  onVote: (choice: number) => void;
+  onPublish: (choice: number) => void;
+}) {
+  return <section className="cv-outing-ballot" aria-label="Group voting">
+    <h3>Vote on a plan</h3>
+    <p>Pick one plan. The group sees vote totals. You can change your vote until the host publishes the result.</p>
+    <p role="status"><strong>{voting.received} of {voting.total} voted</strong>
+      {voting.leaders.length > 1 && " · Tied for first. The host can choose from the tied plans."}
+      {voting.leaders.length === 1 && " · The host can publish the winning plan for approval."}</p>
+    <div className="cv-outing-options-grid">
+      {choices.map(({ label, plan }, index) => {
+        const selected = voting.mine === index;
+        const count = voting.counts[index];
+        return <section key={label} data-selected={selected}>
+          <h4>{label}</h4>
+          <p><strong>{plan.activity.name}</strong><br />{plan.dinner.name}</p>
+          <p>{plan.venue} · {plan.meetingTime} SGT</p>
+          <p><strong>{dollars(plan.total)}</strong> estimated per person
+            {plan.comparison && <> · {tripRange(plan.comparison)} travel</>}</p>
+          <details>
+            <summary>See itinerary</summary>
+            <ItineraryStops itinerary={plan} />
+            <p>{plan.reason}</p>
+          </details>
+          <p><strong>{count} {count === 1 ? "vote" : "votes"}</strong></p>
+          <button type="button" className="cv-btn-secondary" disabled={disabled} aria-pressed={selected}
+            aria-label={`Vote for ${label}`} onClick={() => onVote(index)}>
+            {selected ? "Your vote" : "Vote for this plan"}
+          </button>
+          {isHost && voting.leaders.includes(index) && <button type="button" className="cv-btn-primary"
+            disabled={disabled} aria-label={`Publish ${label} for approval`} onClick={() => onPublish(index)}>
+            Publish for approval
+          </button>}
+        </section>;
+      })}
+    </div>
+  </section>;
+}
+
 export function OutingReview({ link, hostReply, guestStation, sectionId, onReviewChange, confirmed }: {
   link: MeetupLink; hostReply?: MeetupReply; guestStation?: string; sectionId?: string; onReviewChange?: () => void; confirmed?: boolean;
 }) {
@@ -63,6 +107,7 @@ export function OutingReview({ link, hostReply, guestStation, sectionId, onRevie
   const status = useMeetupStatus(load, pending);
   const data = status.data;
   const plan = data?.proposal;
+  const voting = data?.voting;
   const rain = plan?.rainAlternative;
   const { weather, loading: weatherLoading } = useTravelWeather(plan?.meetingTime, data?.date);
   const wetForecast = Boolean(weather && /rain|shower|thunder/i.test(weather.text));
@@ -72,6 +117,21 @@ export function OutingReview({ link, hostReply, guestStation, sectionId, onRevie
     replySignature(hostReply) !== replySignature(data.plannedHostReply));
   const origin = guestStation ?? data?.plannedHostReply?.startingArea;
   const refreshReview = () => { status.refresh(); onReviewChange?.(); };
+
+  async function submitVote(choice: number, publish: boolean) {
+    if (!data || !voting || pending || hostChanged || (!publish && voting.mine === choice)) return;
+    setPending(true);
+    setError("");
+    try {
+      await sharedPost(publish ? "outing-publish-vote" : "outing-vote", { ...link, version: data.version, choice });
+      refreshReview();
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : "Couldn’t update the vote.");
+      status.refresh();
+    } finally {
+      setPending(false);
+    }
+  }
 
   async function changePlan(kind: "draft" | "revision" | "rain" | "choice", choice?: number) {
     if (!data || pending || (kind === "draft" && !hostValid)) return;
@@ -101,7 +161,7 @@ export function OutingReview({ link, hostReply, guestStation, sectionId, onRevie
   }
 
   async function approve() {
-    if (!data || !plan || hostChanged || pending) return;
+    if (!data || !plan || voting || hostChanged || pending) return;
     setPending(true);
     setError("");
     try {
@@ -119,7 +179,7 @@ export function OutingReview({ link, hostReply, guestStation, sectionId, onRevie
     <section className="cv-card cv-outing-review" id={sectionId} tabIndex={sectionId ? -1 : undefined}>
       <div className="cv-card-head"><h2>{data?.result ? "Approved outing" : "Outing review"}</h2></div>
       {data && (plan || !multiDate) && <p><time dateTime={data.date}>{dateLabel.format(new Date(data.date + "T00:00:00+08:00"))}</time>
-        {" · Singapore time"}{plan && ` · Version ${data.publishedVersion}`}</p>}
+        {" · Singapore time"}{plan && !voting && ` · Version ${data.publishedVersion}`}</p>}
       {!data && !status.error && <p role="status">Loading the outing…</p>}
       {data && !plan && !data.blocker && (
         <p role="status">{data.needsUpdate ? "A guest updated their reply. The host can now share a new itinerary for everyone to review."
@@ -156,7 +216,12 @@ export function OutingReview({ link, hostReply, guestStation, sectionId, onRevie
           <p>{blocked.reason} {blocked.suggestion}</p>
         </aside>
       )}
-      {plan && data && <>
+      {plan && voting && <GroupVote choices={[{ label: "Best overall", plan }, ...data.alternatives ?? []]}
+        voting={voting} isHost={Boolean(hostReply)} disabled={pending || hostChanged}
+        onVote={(choice) => void submitVote(choice, false)} onPublish={(choice) => void submitVote(choice, true)} />}
+      {plan && data && !voting && <>
+        {data.voteDecision && <p role="status"><strong>Selected by the group</strong> · {data.voteDecision.votes} of {data.voteDecision.total} votes
+          {data.voteDecision.tied && " · Host broke the tie"}</p>}
         {plan.venue && <p><strong>Meet at {plan.venue}</strong> · {plan.meetingTime} SGT</p>}
         {!data.result && plan.venue && <SearchNearby area={plan.venue} />}
         <ItineraryStops itinerary={plan} restaurant={!confirmed && !data.result && plan.dinner.googlePlaceId && data.placesConnected &&
@@ -250,7 +315,7 @@ export function OutingReview({ link, hostReply, guestStation, sectionId, onRevie
         </button>}
         {data.result && <p role="status"><strong>Everyone approved.</strong> Your travel view is ready.</p>}
       </>}
-      {data && !confirmed && !data.result && (plan || data.blocker) && <OutingPlaces key={data.version}
+      {data && !voting && !confirmed && !data.result && (plan || data.blocker) && <OutingPlaces key={data.version}
         link={link} version={data.version} connected={Boolean(data.placesConnected)} isHost={Boolean(hostReply)}
         disabled={pending || hostChanged} onChange={refreshReview} />}
       {(error || status.error) && <p className="cv-banner-error" role="alert">{error || status.error}</p>}

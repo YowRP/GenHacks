@@ -97,7 +97,7 @@ export interface GuestStatus extends QuickReviewStatus, DatePollStatus {
   label: string;
   brief: string;
   outing?: boolean;
-  outingReview?: { selfApproved: boolean; needsUpdate: boolean; blocked?: boolean };
+  outingReview?: { selfApproved: boolean; needsUpdate: boolean; blocked?: boolean; voting?: boolean };
   meetingDate?: string;
   reply: MeetupReply | null;
   result: MeetupResult | null;
@@ -144,6 +144,14 @@ interface OutingPlan extends OutingItinerary {
   revision: { beforeDinner: string; beforeTime: string; beforeTotal: number; beforeStart?: string; beforeFinish?: string } | null;
 }
 
+export interface OutingVotingState {
+  counts: number[];
+  received: number;
+  total: number;
+  mine: number | null;
+  leaders: number[];
+}
+
 export interface OutingState {
   date: string;
   dateOptions?: string[];
@@ -153,6 +161,8 @@ export interface OutingState {
   proposal: OutingPlan | null;
   blocker?: { reason: string; suggestion: string; searchArea?: string; searchLate?: boolean };
   alternatives?: { label: string; plan: OutingItinerary }[];
+  voting?: OutingVotingState;
+  voteDecision?: { votes: number; total: number; tied: boolean };
   myTrip?: { departure?: string | null; venue: string; venueId?: string; meetingTime: string };
   approvals: { label: string; approved: boolean }[];
   selfApproved: boolean;
@@ -235,6 +245,8 @@ interface SharedApi {
   "outing-propose": OutingChange;
   "outing-revise": OutingChange;
   "outing-select": OutingChange;
+  "outing-vote": { ok: true };
+  "outing-publish-vote": { ok: true };
   "outing-places": OutingPlacesResult;
   "outing-use-place": OutingPlacesResult;
   "outing-place-details": OutingPlacesResult;
@@ -268,7 +280,8 @@ export async function sharedPost<K extends keyof SharedApi>(
     throw new MeetupRequestError(0, "Couldn’t reach the meetup service. Try again.");
   }
   if (!response.ok) {
-    if (endpoint === "reply" && (response.status === 400 || response.status === 409)) {
+    if ((endpoint === "reply" || endpoint === "outing-vote" || endpoint === "outing-publish-vote") &&
+        (response.status === 400 || response.status === 409)) {
       const detail = await response.json().catch(() => null) as { error?: unknown } | null;
       if (typeof detail?.error === "string" && detail.error.length > 0 && detail.error.length <= 240) {
         throw new MeetupRequestError(response.status, detail.error);

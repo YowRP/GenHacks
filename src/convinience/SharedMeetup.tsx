@@ -455,7 +455,7 @@ function HostMeetup({ link }: { link: MeetupLink }) {
   const nextStep = !ready
     ? { target: "cv-host-invites", label: "View guest invites", hint: "Send each guest their own link to collect replies." }
     : hasReview
-      ? { target: "cv-host-review", label: "Open plan review", hint: outing ? "Review the plan and approve it with your group." : "Review the group’s recommendation and any blockers." }
+      ? { target: "cv-host-review", label: "Open plan review", hint: outing ? "Choose and approve a plan with your group." : "Review the group’s recommendation and any blockers." }
       : { target: "cv-host-preferences", label: "Set your preferences", hint: "All guest replies are in. Check your details, then find a plan." };
 
   function saveMine(next: MeetupReply) {
@@ -607,6 +607,10 @@ function guestNextStep(data: GuestStatus, replied: boolean) {
   if (data.outingReview?.blocked) return {
     title: "The group’s plan is blocked", hint: "See what’s preventing an outing and what the group can try next.",
     action: "See what’s blocking the plan", section: "cv-guest-review",
+  };
+  if (data.outingReview?.voting) return {
+    title: "Group voting is open", hint: "Compare the plans and vote for your favourite.",
+    action: "See the shortlist", section: "cv-guest-review",
   };
   if (data.outingReview?.selfApproved) return {
     title: "You approved this plan", hint: "The outing is confirmed once everyone approves.",
