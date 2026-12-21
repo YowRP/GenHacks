@@ -1,0 +1,20 @@
+{
+  "members": [
+    ["You", "one-north", "18:16"],
+    ["Jay", "Serangoon", "18:05"],
+    ["Mel", "Tampines", "17:50"],
+    ["Zara", "Jurong East", "17:50"],
+    ["Kai", "Punggol", "17:50"]
+  ],
+  "budget": 5500,
+  "activity": "Guided art jamming",
+  "time": "18:45",
+  "meeting": "Dhoby Ghaut MRT Exit A",
+  "venueId": "venue-plaza-sing",
+  "meal": "Pizza and shared sides",
+  "total": 5350,
+  "alternative": "The News Gallery",
+  "alternateTotal": 1450,
+  "revisedMeal": "Food hall meal",
+  "revisedTotal": 4650
+}

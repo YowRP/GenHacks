@@ -4,6 +4,7 @@ import type { RailSegment } from "./RailDisruptionMap";
 import { routeToMeetingPoint, type stationExit } from "./rendezvous";
 import { BackupDirections } from "./BackupDirections";
 import { AreaCrowding } from "./AreaCrowding";
+import { WeatherReport } from "./WeatherReport";
 import { useTravelWeather } from "./useTravelWeather";
 import type { MeetupLink } from "./meetupApi";
 import type { ConfirmedMeetupView, ParticipantPrivateInput } from "./contract";
@@ -91,7 +92,6 @@ export function TravelOverview({ travel, participants, exit, meetingDate, meetup
   }, [travel.venueId]);
 
   const { weather, loading } = useTravelWeather(travel.meetingTime, meetingDate);
-  const description = weather?.text.toLowerCase() ?? "";
 
   useEffect(() => {
     if (!open || !alternate) return;
@@ -118,14 +118,7 @@ export function TravelOverview({ travel, participants, exit, meetingDate, meetup
     <section aria-labelledby="cv-alert-heading">
       <h3 id="cv-alert-heading">Travel at a glance</h3>
       <div className="cv-alert-grid">
-        <article className="cv-condition cv-condition-weather">
-          <div aria-live="polite">
-            <span className="cv-condition-label">Weather · NEA</span>
-            <strong>{weather?.text ?? (loading ? "Getting forecast…" : meetingDate ? "No forecast for the outing time" : "Forecast unavailable")}</strong>
-            {weather && <small>{weather.context} · Until {weather.validUntil} SGT</small>}
-            {weather && /rain|shower|thunder/.test(description) && <small>Bring an umbrella and use sheltered links.</small>}
-          </div>
-        </article>
+        <WeatherReport weather={weather} loading={loading} />
         <article className="cv-condition">
           <div>
             <span className="cv-condition-label">Public transport</span>

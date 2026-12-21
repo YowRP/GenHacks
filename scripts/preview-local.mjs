@@ -1,43 +1,8 @@
-import { readdir, readFile } from "node:fs/promises";
+import { DB } from "./preview-db.mjs";
 import { createServer } from "node:http";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { DatabaseSync } from "node:sqlite";
 import worker from "../dist/server/index.js";
-
-const migrations = new URL("../drizzle/", import.meta.url);
-const sqlite = new DatabaseSync(":memory:");
-
-for (const filename of (await readdir(migrations)).filter((name) => name.endsWith(".sql")).sort()) {
-  sqlite.exec(await readFile(new URL(filename, migrations), "utf8"));
-}
-
-// Run the built Worker and its migrations against a disposable local database.
-const DB = {
-  prepare(sql) {
-    const statement = sqlite.prepare(sql);
-    return {
-      bind(...values) {
-        return {
-          first: () => statement.get(...values) ?? null,
-          all: () => ({ results: statement.all(...values) }),
-          run: () => ({ meta: { changes: statement.run(...values).changes } }),
-        };
-      },
-    };
-  },
-  batch(statements) {
-    sqlite.exec("BEGIN");
-    try {
-      const results = statements.map((statement) => statement.run());
-      sqlite.exec("COMMIT");
-      return results;
-    } catch (error) {
-      sqlite.exec("ROLLBACK");
-      throw error;
-    }
-  },
-};
 
 const port = Number(process.env.COUNT_ME_IN_PORT ?? "3301");
 const env = {
@@ -47,6 +12,7 @@ const env = {
   ONEMAP_API_PASSWORD: process.env.ONEMAP_API_PASSWORD,
   LTA_DATAMALL_ACCOUNT_KEY: process.env.LTA_DATAMALL_ACCOUNT_KEY,
   GOOGLE_PLACES_API_KEY: process.env.GOOGLE_PLACES_API_KEY,
+  GOOGLE_CALENDAR_CLIENT_ID: process.env.GOOGLE_CALENDAR_CLIENT_ID,
 };
 
 const server = createServer(async (incoming, outgoing) => {

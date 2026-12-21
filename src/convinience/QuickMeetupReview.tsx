@@ -37,7 +37,7 @@ export function QuickMeetupReview({ review, needsUpdate, confirmed, sectionId, l
     {proposal && <div className="cv-rec-primary">
       <h3>{proposal.venue}</h3>
       <p><strong>{proposal.meetingTime} SGT</strong> · {proposal.station}</p>
-      <p>Free meeting point. Travel and any purchases are separate.</p>
+      <p>{!placesConnected && "Live restaurant search is unavailable. "}This meeting point is free. Travel and any purchases are separate.</p>
       <p><a href={mapLink || undefined} target="_blank" rel="noreferrer">View meeting point on map</a>
         {" · "}<a href="https://www.capitaland.com/sg/malls/plazasingapura/en/concierge.html"
           target="_blank" rel="noreferrer">Mall access and hours</a>

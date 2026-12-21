@@ -8,6 +8,11 @@ export const stations = Object.keys(mrtNetwork.stations);
 export const defaultStations = ["one-north", "Telok Ayer", "Serangoon"];
 export const validTime = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 
+export function deadlineError(deadline: string, firstDate: string) {
+  return deadline && (Date.parse(deadline + ":00+08:00") <= Date.now() || deadline.slice(0, 10) > firstDate)
+    ? "Choose a future deadline on or before the first outing date." : "";
+}
+
 export interface MeetupLink {
   id: string;
   token: string;
@@ -24,6 +29,9 @@ interface AreaCrowdReading {
   myLevel: CrowdLevel | null;
 }
 
+export type AvailabilityWindow = [start: number, end: number];
+export type CalendarAvailability = Record<string, AvailabilityWindow[]>;
+
 export interface MeetupReply {
   startingArea: string;
   availabilityStart: string;
@@ -36,6 +44,7 @@ export interface MeetupReply {
   interests?: Array<keyof typeof outingOptions.interests>;
   requirements?: Array<keyof typeof outingOptions.requirements>;
   availableDates?: string[];
+  calendarAvailability?: CalendarAvailability;
 }
 
 export interface MeetupArrival {
@@ -88,6 +97,7 @@ interface QuickReviewStatus {
 
 export interface DatePollStatus {
   dateOptions?: string[];
+  calendarClientId?: string;
   replyDeadline?: number | null;
   repliesClosed?: boolean;
 }
@@ -227,7 +237,22 @@ interface OutingChange {
   blocked?: { reason: string; suggestion: string };
 }
 
+interface OutingTime {
+  date: string;
+  meetingTime: string;
+  finish: string;
+}
+
+export interface OutingTimes {
+  times: OutingTime[];
+  closest: (OutingTime & { available: number })[];
+  total: number;
+}
+
+export type GroupMessage = {id: number; name: string; message: string; sentAt: number; mine: boolean; sender: number};
+
 interface SharedApi {
+  chat: {messages: GroupMessage[]};
   create: { id: string; host: string; tokens: string[] };
   host: QuickReviewStatus & DatePollStatus & {
     guests: Guest[]; brief: string; result: MeetupResult | null; outing?: boolean; meetingDate?: string; plannedHostReply?: MeetupReply;
@@ -242,6 +267,7 @@ interface SharedApi {
   "quick-confirm-place": { status: "saved" | "unavailable"; message?: string };
   "quick-place-details": OutingPlacesResult;
   outing: OutingState;
+  "outing-times": OutingTimes;
   "outing-propose": OutingChange;
   "outing-revise": OutingChange;
   "outing-select": OutingChange;
@@ -280,8 +306,8 @@ export async function sharedPost<K extends keyof SharedApi>(
     throw new MeetupRequestError(0, "Couldn’t reach the meetup service. Try again.");
   }
   if (!response.ok) {
-    if ((endpoint === "reply" || endpoint === "outing-vote" || endpoint === "outing-publish-vote") &&
-        (response.status === 400 || response.status === 409)) {
+    if ((endpoint === "chat" || endpoint === "reply" || endpoint === "outing-vote" || endpoint === "outing-publish-vote") &&
+        (response.status === 400 || response.status === 409 || response.status === 429)) {
       const detail = await response.json().catch(() => null) as { error?: unknown } | null;
       if (typeof detail?.error === "string" && detail.error.length > 0 && detail.error.length <= 240) {
         throw new MeetupRequestError(response.status, detail.error);
@@ -386,7 +412,7 @@ export function validBudget(cents: number) {
 }
 
 export function participant(id: string, name: string, reply: MeetupReply): ParticipantPrivateInput {
-  const { preference, dietaryRequirements: _dietaryRequirements, ...details } = reply;
+  const { preference, dietaryRequirements: _dietaryRequirements, calendarAvailability: _calendarAvailability, ...details } = reply;
   return {
     ...details, id, name, role: "", requirements: [],
     preferences: preference ? [preference] : [], shareLiveEta: true, liveStatus: "",

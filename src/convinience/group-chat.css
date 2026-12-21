@@ -1,0 +1,37 @@
+.cv-shell .crew-trigger {position:fixed;bottom:max(18px,env(safe-area-inset-bottom));right:clamp(12px,3vw,40px);z-index:1050;border-radius:32px;background:var(--cv-gold);color:var(--cv-ink);min-height:49px;box-shadow:3px 4px;padding-inline:20px}
+.cv-shell .crew-trigger:hover {background:#ffe898}
+.cv-shell:has(.crew-trigger){padding-bottom:92px}
+html:has(.crew[open]){overflow:hidden}
+.crew {background:#fffaf0;color:var(--cv-ink);padding:0;border:2px solid;border-radius:24px;box-shadow:5px 6px;margin:auto 3vw max(18px,4vh) auto;width:min(450px,94vw);max-height:92dvh}
+.crew[open] {animation:cv-pop .25s var(--cv-bounce)}
+.crew::backdrop {background:#18162a52;backdrop-filter:blur(3px)}
+.crew>div {display:flex;flex-direction:column;gap:12px;height:min(670px,88dvh);padding:18px}
+.crew header,.crew form,.crew-author,.crew-suggest,.crew-entry {display:flex;align-items:center;gap:8px}
+.crew h2 {margin:0;font-size:1.65rem;font-weight:920}
+.crew button:not(.cv-btn-primary) {background:white;color:inherit;border:1.5px solid;cursor:pointer;display:grid;place-items:center;padding:8px;border-radius:100px;font-weight:730}
+.crew button:not(.cv-btn-primary):hover {background:#ffdb60}
+.crew header {justify-content:space-between}
+.crew p {margin:0;font-size:.91rem;line-height:1.4}
+.crew [role=alert] {color:#a22325}
+.crew-log {flex:1;min-height:100px;overflow-y:auto;overscroll-behavior:contain;border-block:1px solid #ddd8cf;padding:14px 2px;scrollbar-width:thin}
+.crew-empty {text-align:center;height:100%;display:grid;justify-items:center;align-content:center;gap:10px;color:#52525d}
+.crew-empty svg {color:#131313;fill:#ffa3c2;transform:rotate(-9deg)}
+.crew-empty strong {font-size:1.2rem;color:var(--cv-ink)}
+.crew-entry {align-items:start;margin-bottom:14px;max-width:92%;width:fit-content;animation:cv-pop .25s var(--cv-ease)}
+.crew-entry.mine {margin-left:auto;flex-direction:row-reverse}
+.crew-badge {width:34px;height:34px;flex:none;display:grid;place-items:center;border-radius:50%;border:1.5px solid;font-weight:850}
+.crew-author {font-size:.82rem;color:#595960;overflow-wrap:anywhere}
+.crew-author b {color:var(--cv-ink);font-size:.9rem}
+.crew .crew-author button:not(.cv-btn-primary) {padding:6px;background:none;border:0}
+.crew-text {background:white;border:1.5px solid var(--cv-ink);border-radius:3px 15px 15px 15px;padding:10px 13px;overflow-wrap:anywhere;font-weight:550;margin-top:4px;box-shadow:1px 2px var(--cv-ink)}
+.mine .crew-text {border-radius:15px 3px 15px 15px;background:var(--cv-blue);color:white}
+.crew-suggest {flex-wrap:wrap;gap:6px}
+.crew-suggest button {font-size:.875rem}
+.crew form input {flex:1;min-width:0;border:1.5px solid;border-radius:14px;font-size:1rem;padding:12px;background:white;color:inherit}
+.crew form button {padding:10px;width:46px}
+@media(max-width:640px){
+  .crew>div {padding:12px;gap:10px}
+  .crew .crew-suggest button:not(.cv-btn-primary){padding:7px}
+  .crew-suggest button:nth-child(2){display:none}
+  .cv-shell .crew-trigger {min-height:44px;padding:8px 14px;bottom:10px}
+}

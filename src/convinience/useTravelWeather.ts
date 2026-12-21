@@ -11,7 +11,14 @@ type RegionalPeriod = {
   regions: { central?: { text: string } };
   timePeriod: { start: string; end: string };
 };
-type Weather = { text: string; context: string; validUntil: string };
+type Weather = {
+  text: string;
+  area: string;
+  validUntil: string;
+  night: boolean;
+  atMeetup: boolean;
+  future: boolean;
+};
 
 async function readForecast<T>(endpoint: string, signal: AbortSignal): Promise<T> {
   const response = await fetch(baseUrl + endpoint, { signal });
@@ -26,6 +33,7 @@ function covers(start: string, end: string, instant: number) {
 export function useTravelWeather(meetingTime?: string, meetingDate?: string) {
   const [weather, setWeather] = useState<Weather>();
   const [loading, setLoading] = useState(true);
+  const [refresh, setRefresh] = useState(0);
 
   useEffect(() => {
     if (!meetingTime) {
@@ -38,8 +46,7 @@ export function useTravelWeather(meetingTime?: string, meetingDate?: string) {
     const now = Date.now();
     const day = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Singapore" }).format(now);
     const meetup = Date.parse(`${meetingDate ?? day}T${meetingTime}:00+08:00`);
-    const atMeetupTime = Boolean(meetingDate) || meetup >= now;
-    const target = atMeetupTime ? meetup : now;
+    let refreshTimer: number | undefined;
     let active = true;
     setLoading(true);
     setWeather(undefined);
@@ -51,34 +58,39 @@ export function useTravelWeather(meetingTime?: string, meetingDate?: string) {
     void Promise.allSettled([shortRequest, regionalRequest]).then(([short, regional]) => {
       if (!active) return;
       const cityItems = short.status === "fulfilled" ? short.value.data?.items ?? [] : [];
-      const period = cityItems.find((item) => covers(item.valid_period.start, item.valid_period.end, target));
-      const city = period?.forecasts.find((item) => item.area === "City");
-      if (period && city) {
-        setWeather({
-          text: city.forecast,
-          context: atMeetupTime ? "City forecast at meetup time" : "City forecast now",
-          validUntil: clock.format(Date.parse(period.valid_period.end)),
-        });
-      } else if (regional.status === "fulfilled") {
-        const match = regional.value.data?.records?.flatMap((record) => record.periods)
-          .find((item) => covers(item.timePeriod.start, item.timePeriod.end, target) && item.regions.central);
-        if (match?.regions.central) {
-          setWeather({
-            text: match.regions.central.text,
-            context: atMeetupTime ? "Central Singapore forecast at meetup time" : "Central Singapore forecast now",
-            validUntil: clock.format(Date.parse(match.timePeriod.end)),
-          });
+      const periods = regional.status === "fulfilled"
+        ? regional.value.data?.records?.flatMap(record => record.periods ?? []) ?? [] : [];
+      const forecastAt = (target: number) => {
+        const period = cityItems.find(item => item.valid_period && covers(item.valid_period.start, item.valid_period.end, target));
+        const city = period?.forecasts?.find(item => item.area === "City");
+        if (city?.forecast && period) return { text: city.forecast, area: "City", end: Date.parse(period.valid_period.end) };
+        const match = periods.find(item => item.timePeriod && covers(item.timePeriod.start, item.timePeriod.end, target) && item.regions?.central);
+        if (match?.regions.central?.text) {
+          return { text: match.regions.central.text, area: "Central Singapore", end: Date.parse(match.timePeriod.end) };
         }
+      };
+      // A current report can fill the panel but must never trigger a future rain plan.
+      const scheduled = meetup >= now ? forecastAt(meetup) : undefined;
+      const report = scheduled ?? forecastAt(now);
+      if (report) {
+        const hour = new Date((scheduled ? meetup : now) + 8 * 3600_000).getUTCHours();
+        const night = /night/i.test(report.text) || (!/day/i.test(report.text) && (hour >= 19 || hour < 7));
+        setWeather({
+          text: report.text, area: report.area, night, validUntil: clock.format(report.end),
+          atMeetup: Boolean(scheduled), future: meetup > now,
+        });
+        refreshTimer = window.setTimeout(() => setRefresh(n => n + 1), Math.max(60000, Math.min(900000, report.end - now)));
       }
       setLoading(false);
     }).finally(() => window.clearTimeout(timeout));
 
     return () => {
       active = false;
+      window.clearTimeout(refreshTimer);
       window.clearTimeout(timeout);
       controller.abort();
     };
-  }, [meetingTime, meetingDate]);
+  }, [meetingTime, meetingDate, refresh]);
 
   return { weather, loading };
 }

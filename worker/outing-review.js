@@ -1,3 +1,17 @@
+function validCalendarAvailability(calendar, dates, reply) {
+  if (!calendar || typeof calendar !== "object" || Array.isArray(calendar) ||
+      Object.keys(calendar).length !== dates.length) return false;
+  const earliest = parseTimeMinutes(reply.availabilityStart);
+  const latest = availabilityEndMinutes(reply);
+  return dates.every((date) => {
+    const windows = calendar[date];
+    return Array.isArray(windows) && windows.length <= 48 && windows.every((window, index) =>
+      Array.isArray(window) && window.length === 2 && window.every(Number.isInteger) &&
+      window[0] >= earliest && window[1] <= latest && window[1] - window[0] >= 30 &&
+      (index === 0 || windows[index - 1][1] < window[0]));
+  });
+}
+
 function parseReply(body, dates) {
   const { startingArea, availabilityStart, availabilityEnd, availabilityEndNextDay = false, preference, maxBudgetCents } = body;
   if (!stations.includes(startingArea)) return { error: "Choose your starting MRT station from the list." };
@@ -22,7 +36,7 @@ function parseReply(body, dates) {
     }) } };
   }
 
-  const { mood = "", interests = [], requirements = [], availableDates } = body;
+  const { mood = "", interests = [], requirements = [], availableDates, calendarAvailability } = body;
   if (dates.length > 1 && (!Array.isArray(availableDates) || availableDates.length > dates.length ||
       !availableDates.every((date) => dates.includes(date)) || new Set(availableDates).size !== availableDates.length)) {
     return { error: "Select the outing dates that work for you, or choose “None of these dates work”. Refresh the invitation if the date choices are missing." };
@@ -32,7 +46,11 @@ function parseReply(body, dates) {
   }
   if (!validOutingTags(interests, outingOptions.interests)) return { error: "Choose interests from the list." };
   if (!validOutingTags(requirements, outingOptions.requirements)) return { error: "Choose venue and meal requirements from the list." };
+  if (calendarAvailability !== undefined && !validCalendarAvailability(calendarAvailability, dates, reply)) {
+    return { error: "Calendar availability doesn’t fit the proposed dates and times. Check your calendar again, or remove the calendar check." };
+  }
   return { reply: { ...reply, mood, interests: [...new Set(interests)].sort(), requirements: [...new Set(requirements)].sort(),
+    ...(calendarAvailability && { calendarAvailability }),
     ...(dates.length > 1 ? { availableDates: [...availableDates].sort() } : {}) } };
 }
 
@@ -43,6 +61,55 @@ function cleanReply(body, dates) {
 function validOutingTags(values, available) {
   return Array.isArray(values) && values.length <= Object.keys(available).length &&
     values.every((value) => typeof value === "string" && Object.hasOwn(available, value));
+}
+
+function outingPeople(host, guests) {
+  return [{ ...host, name: "Host" }, ...guests.map(({ reply, label }) => ({ ...JSON.parse(reply), name: label }))];
+}
+
+function canAttendDate(person, date) {
+  return !person.availableDates || person.availableDates.includes(date);
+}
+
+function findOutingTimes(people, dates) {
+  const findTime = (date, meetingFrom = 0) => {
+    const original = findOuting(people, date, { meetingFrom });
+    const { plan } = original.plan ? original : findOuting(people, date, { meetingFrom, shelterOnly: true });
+    if (!plan) return null;
+    const { meetingTime, finish, comparison } = plan;
+    return { date, meetingTime, finish, comparison };
+  };
+  const eligible = dates.filter((date) => people.every((person) => canAttendDate(person, date)));
+  const possibilities = eligible.map((date) => findTime(date)).filter(Boolean);
+  possibilities.sort((a, b) => b.comparison.matchedGuests - a.comparison.matchedGuests ||
+    a.comparison.longestJourney - b.comparison.longestJourney || a.date.localeCompare(b.date));
+  const chosen = possibilities.slice(0, 3);
+  for (let i = 0; i < chosen.length && chosen.length < 3; i += 1) {
+    const { date, meetingTime } = chosen[i];
+    const next = findTime(date, parseTimeMinutes(meetingTime) + 30);
+    if (next) chosen.push(next);
+  }
+  const times = chosen.map(({ date, meetingTime, finish }) => ({ date, meetingTime, finish }));
+  const total = people.length;
+  if (times.length) return { times, total, closest: [] };
+
+  const closest = dates.flatMap((date) => {
+    const windows = people.filter((person) => canAttendDate(person, date)).map((person) =>
+      person.calendarAvailability?.[date] ?? [[parseTimeMinutes(person.availabilityStart), availabilityEndMinutes(person)]]);
+    // The number of available people can only rise at the start of a window.
+    const starts = [...new Set(windows.flatMap((blocks) => blocks.map(([start]) => start)))].sort((a, b) => a - b);
+    let best;
+    for (const start of starts) {
+      const end = start + 60;
+      if (end >= 1440) continue;
+      const available = windows.filter((blocks) => blocks.some(([from, to]) => from <= start && to >= end)).length;
+      if (available > (best?.available ?? 0)) best = {
+        date, available, meetingTime: formatMinutesToHHMM(start), finish: formatMinutesToHHMM(end),
+      };
+    }
+    return best ? [best] : [];
+  }).sort((a, b) => b.available - a.available).slice(0, 3);
+  return { times, total, closest };
 }
 
 function isCheaperMealRequest(request) {
@@ -108,6 +175,16 @@ async function outingReview(path, body, db, meetup, outing, env) {
   if (meetup.result || !Number.isSafeInteger(body.version) || body.version !== outing.version) {
     return json({ error: "The plan changed. Refresh before reviewing it." }, 409);
   }
+  if (path === "/api/shared/outing-times") {
+    if (!isHost) return json({ error: "Only the host can look up group times." }, 403);
+    const { reply: host, error } = parseReply(body.reply ?? {}, dates);
+    if (error) return json({ error }, 400);
+    if (guests.some((guest) => !guest.reply)) return json({ error: "Wait for everyone’s reply to check group times." }, 409);
+    if (body.preferredDate && !dates.includes(body.preferredDate)) {
+      return json({ error: "Choose one of the proposed dates." }, 400);
+    }
+    return json(findOutingTimes(outingPeople(host, guests), body.preferredDate ? [body.preferredDate] : dates));
+  }
   if (path === "/api/shared/outing-vote" || path === "/api/shared/outing-publish-vote") {
     return voteOnOuting(path, body, { db, outing, proposal, voting, key, isHost });
   }
@@ -138,20 +215,25 @@ async function outingReview(path, body, db, meetup, outing, env) {
     if (selecting && !choice) return json({ error: "Choose an available alternative." }, 400);
     const host = cleanReply((changing && proposal?.hostReply) || (isHost && body.reply) || {}, dates);
     if (!host || guests.some((guest) => !guest.reply)) return json({ error: "Wait for every participant’s reply." }, 400);
-    const people = [{ ...host, name: "Host" }, ...guests.map((guest) => ({
-      ...JSON.parse(guest.reply), name: guest.label,
-    }))];
-    const commonDates = dates.filter((date) => people.every((person) => !person.availableDates || person.availableDates.includes(date)));
+    const people = outingPeople(host, guests);
+    const commonDates = dates.filter((date) => people.every((person) => canAttendDate(person, date)));
     if (!changing && body.preferredDate && !dates.includes(body.preferredDate)) {
       return json({ error: "Choose one of the proposed dates." }, 400);
     }
     const eligibleDates = !changing && body.preferredDate ? commonDates.filter((date) => date === body.preferredDate) : commonDates;
+    if (!changing && body.preferredMeetingTime !== undefined &&
+        (!body.preferredDate || typeof body.preferredMeetingTime !== "string" || !time.test(body.preferredMeetingTime))) {
+      return json({ error: "Choose a suggested date and meetup time." }, 400);
+    }
+    const meetingAt = !changing && body.preferredMeetingTime !== undefined ? parseTimeMinutes(body.preferredMeetingTime) : undefined;
     if (!changing && !eligibleDates.length) {
-      return saveOutingDraft(db, body.id, body.version, { hostReply: host, blocker: {
+      const blocker = {
         reason: body.preferredDate ? "At least one person can’t make the selected date." : "There’s no date everyone can make.",
         suggestion: body.preferredDate ? "Try another date or let the planner pick any common date."
           : "Ask guests to review the dates they selected. If none fit, create an outing with a new set of dates.",
-      } });
+      };
+      if (meetingAt !== undefined) return json({ ok: true, blocked: blocker });
+      return saveOutingDraft(db, body.id, body.version, { hostReply: host, blocker });
     }
     let selectedDate = changing ? outing.outing_date : eligibleDates[0];
     let option = choice ?? findOuting(people, selectedDate, {
@@ -159,23 +241,28 @@ async function outingReview(path, body, db, meetup, outing, env) {
       delayMinutes,
       shelterOnly: switching || (revising && proposal.plan.sheltered),
       compareOptions: !changing,
+      meetingAt: switching ? parseTimeMinutes(proposal.plan.rainAlternative.meetingTime) : meetingAt,
     });
     if (!changing) {
       for (const date of eligibleDates) {
-        const original = date === selectedDate ? option : findOuting(people, date, { compareOptions: true });
-        const candidate = original.plan ? original : findOuting(people, date, { shelterOnly: true, compareOptions: true });
+        const original = date === selectedDate ? option : findOuting(people, date, { compareOptions: true, meetingAt });
+        const candidate = original.plan ? original : findOuting(people, date, { shelterOnly: true, compareOptions: true, meetingAt });
         if (candidate.plan) {
           selectedDate = date;
-          option = await rankOutingByRealTravel(people, date, candidate, env, !original.plan);
+          option = await rankOutingByRealTravel(people, date, candidate, env, !original.plan, meetingAt);
           break;
         }
       }
     }
+    if (!option.plan && meetingAt !== undefined) return json({ ok: true, blocked: {
+      reason: option.reason,
+      suggestion: "Check for group times again or choose a different suggested time.",
+    } });
     if (!option.plan) return changing ? json({ ok: true, blocked: option })
       : saveOutingDraft(db, body.id, body.version, {
         blocker: { ...option, searchArea: outingSearchArea(people).station, date: selectedDate }, hostReply: host,
       });
-    const rainAlternative = option.plan.sheltered ? null : findOuting(people, selectedDate, { shelterOnly: true }).plan ?? null;
+    const rainAlternative = option.plan.sheltered ? null : findOuting(people, selectedDate, { shelterOnly: true, meetingAt }).plan ?? null;
     const nextPlan = { ...option.plan, rainAlternative, revision: revising ? {
       beforeDinner: proposal.plan.dinner.name, beforeTime: proposal.plan.dinner.start, beforeTotal: proposal.plan.total,
       ...(delayMinutes && { beforeStart: proposal.plan.activity.start, beforeFinish: proposal.plan.finish }),

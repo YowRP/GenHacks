@@ -1,4 +1,5 @@
 {
+  "maximumDateOptions": 14,
   "maximumBudgetCents": 100000,
   "moods": {
     "relaxed": "Relaxed and unhurried",

@@ -25,13 +25,14 @@ async function quickReviewPeople(db, id, hostReply) {
   }));
 }
 
-async function publishQuickReview(db, meetup, body) {
+async function publishQuickReview(db, meetup, body, placesConnected) {
   if (meetup.result) return json({ error: "This meetup was already confirmed." }, 409);
   const { reply: hostReply, error } = parseReply(body.reply ?? {});
   if (error) return json({ error }, 400);
   const people = await quickReviewPeople(db, body.id, hostReply);
   if (!people) return json({ error: "Wait for everyone’s reply before sharing a review." }, 409);
-  const plan = computeQuickMeetup({ occasion: meetup.brief, participants: people });
+  // Only live Places results and the free meeting point can be confirmed.
+  const plan = computeQuickMeetup({ occasion: meetup.brief, participants: people, freeOnly: !placesConnected });
   const issues = [];
   if (plan.outcome === "time") issues.push({ kind: "time" });
   const option = plan.option?.estimatedSpendCents === 0 ? plan.option : null;

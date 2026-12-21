@@ -86,6 +86,7 @@ export interface PlanResponse {
 
 export type QuickMeetupRecommendation =
   | { outcome: "paid"; option: JointRecommendation }
+  | { outcome: "free"; option: JointRecommendation }
   | { outcome: "budget"; minimumSpendCents: number; option?: JointRecommendation }
   | { outcome: "time"; minimumSpendCents?: number; option?: JointRecommendation };
 

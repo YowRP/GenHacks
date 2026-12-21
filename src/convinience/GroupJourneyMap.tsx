@@ -2,6 +2,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import * as L from "leaflet";
 import "leaflet/dist/leaflet.css";
+import { Maximize, Map as MapIcon, Route } from "lucide-react";
+import { mapArt, TrainSticker } from "./MapArt";
+import { placeLabels, type StationLabel } from "./mapLabels";
+import { mrtOrigins, stationGuide } from "./journeyGuide";
+import mark from "../assets/mark.svg";
+import "./journey.css";
 import points from "./journeyPoints.json";
 import mrtNetwork from "./mrtNetwork.json";
 import singaporeOverview from "./singaporeOverview.json";
@@ -23,15 +29,14 @@ type JourneyReply = { journey: Journey | null; reason?: "not_configured" | "auth
 type RouteRequest = { start: string; end: string; date: string; departure: string };
 type MapView = "journeys" | "street";
 type RouteStroke = { casing: L.Polyline; line: L.Polyline; walk: boolean };
-type DrawnRoute = { journey: Journey; strokes: RouteStroke[] };
+type Trace = Pick<Journey, "paths" | "pathModes">;
+type DrawnRoute = { journey: Trace; strokes: RouteStroke[] };
 type Origin = { id: string; name: string; station: string; point: Coordinate; color: string; start: string; departure: string };
 
 const coordinates: Record<string, Coordinate | undefined> = Object.fromEntries(
   Object.entries(points).map(([id, [lat, lng]]) => [id, [lat, lng]]),
 );
-const mrtOrigins = new Map<string, Coordinate>(Object.entries(mrtNetwork.stations)
-  .map(([name, { point: [lat, lng] }]) => [name.toLowerCase(), [lat, lng]]));
-const colors = ["#1a6654", "#9f4564", "#2c5f9c", "#8e531b", "#694b8c", "#45576a"];
+const colors = ["#334ff5", "#cc2867", "#007761", "#b04809", "#7539c0", "#3d485a"];
 const source = '<img src="https://www.onemap.gov.sg/web-assets/images/logo/om_logo.png" width="20" height="20" alt=""> <a href="https://www.onemap.gov.sg/" target="_blank" rel="noopener noreferrer">OneMap</a> © contributors | <a href="https://www.sla.gov.sg/" target="_blank" rel="noopener noreferrer">Singapore Land Authority</a>';
 const fare = new Intl.NumberFormat("en-SG", { style: "currency", currency: "SGD" });
 const journeyKey = (start: string, departure: string) => `${start}|${departure}`;
@@ -41,7 +46,7 @@ const railGuide = Object.values(mrtNetwork.services).map((line) => line.flatMap(
 }));
 
 function fitGroupBounds(map: L.Map, bounds: L.LatLngBounds, motion = false) {
-  const horizontal = map.getSize().x < 450 ? 67 : 80;
+  const horizontal = map.getSize().x < 450 ? 42 : 86;
   const options: L.FitBoundsOptions = {
     maxZoom: 15, paddingTopLeft: [horizontal, 75], paddingBottomRight: [horizontal, 65],
   };
@@ -52,7 +57,7 @@ function fitGroupBounds(map: L.Map, bounds: L.LatLngBounds, motion = false) {
   }
 }
 
-function traceJourney(map: L.Map, journey: Journey) {
+function traceJourney(map: L.Map, journey: Trace) {
   if (window.matchMedia("(prefers-reduced-motion: reduce)").matches || !journey.paths.length) return;
   const layer = L.layerGroup().addTo(map);
   const strokes = journey.paths.flatMap((path) => {
@@ -80,15 +85,23 @@ function traceJourney(map: L.Map, journey: Journey) {
 }
 
 function addOverviewLayer(map: L.Map) {
-  const renderer = L.canvas({ padding: .4, pane: "journeyOverview" });
+  const renderer = L.svg({ padding: .4, pane: "journeyOverview" });
   const land = L.polygon(singaporeOverview.land as Coordinate[][][], {
-    renderer, interactive: false, color: "#e9e1cd", weight: .55,
-    fillColor: "#f6efde", fillOpacity: 1, attribution: source,
+    renderer, interactive: false, color: "#c6bda7", weight: .9,
+    fillColor: "#fff9e9", fillOpacity: 1,
+  });
+  // Tint the large green areas of the local outline, retaining its actual boundaries.
+  const green = L.polygon([28, 35, 38, 62].map(i => singaporeOverview.land[i]) as Coordinate[][][], {
+    renderer, interactive: false, color: "#a6ceaf", weight: 1, fillColor: "#d0efd4", fillOpacity: 1,
   });
   const guide = L.polyline(railGuide, {
-    renderer, interactive: false, color: "#829889", weight: 1.6, opacity: .35,
+    renderer, interactive: false, color: "#8394bd", weight: 2, opacity: .56,
   });
-  return L.layerGroup([land, guide]).addTo(map);
+  const stops = [...mrtOrigins.values()].map((point) => L.circleMarker(point, {
+    renderer, interactive: false, color: "#8193bb", radius: 2.3, weight: 1.1, fillColor: "white",
+    fillOpacity: 1, className: "cv-map-stop",
+  }));
+  return L.layerGroup([land, green, guide, ...stops, mapArt(map), renderer]).addTo(map);
 }
 
 function leaveBy(time: string, minutes: number) {
@@ -104,8 +117,15 @@ function markerIcon(label: string, color: string, meetup = false, offset = 0, de
   element.style.backgroundColor = color;
   element.style.setProperty("--cv-pin-color", color);
   element.style.setProperty("--cv-pin-delay", `${delay}ms`);
-  element.textContent = label;
-  const size = meetup ? 38 : 32;
+  if (meetup) {
+    const logo = document.createElement("img");
+    logo.alt = "";
+    logo.src = mark;
+    element.appendChild(logo);
+  } else {
+    element.textContent = label;
+  }
+  const size = meetup ? 42 : 32;
   return L.divIcon({ className: "cv-journey-marker", html: element, iconSize: [size, size], iconAnchor: [size / 2 - offset, size / 2] });
 }
 
@@ -119,27 +139,30 @@ function stationLabel(group: Origin[]) {
   const station = document.createElement("span");
   const extra = group.length > 2 ? ` +${group.length - 2}` : "";
   names.textContent = group.slice(0, 2).map(({ name }) => name).join(" · ") + extra;
-  station.textContent = group[0].station + " MRT";
+  station.textContent = group[0].station;
   label.append(names, station);
   return label;
 }
 
 function routeUnavailable(reason: JourneyReply["reason"]) {
-  if (reason === "not_configured" || reason === "auth_failed") return "OneMap routing needs to be connected.";
+  if (reason === "not_configured" || reason === "auth_failed") return "Estimated from MRT stops and transfers. Live OneMap routing is offline.";
   if (reason === "no_route") return "OneMap found no route for this departure.";
   return "OneMap route details are temporarily unavailable.";
 }
 
-export function GroupJourneyMap({ travel, participants, meetingDate, sharingControls }: {
+export function GroupJourneyMap({ travel, participants, meetingDate, sharingControls, focusOnMount = true, useSampleTimes = false }: {
   travel: ConfirmedMeetupView;
   participants: MapParticipant[];
   meetingDate?: string;
   sharingControls?: ReactNode;
+  focusOnMount?: boolean;
+  useSampleTimes?: boolean;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const container = useRef<HTMLDivElement>(null);
   const map = useRef<L.Map>(null);
   const overlays = useRef<{ pins: L.LayerGroup; routes: L.LayerGroup }>(null);
+  const labels = useRef<StationLabel[]>([]);
   const markers = useRef(new Map<string, L.Marker>());
   const routeLayers = useRef(new Map<string, DrawnRoute>());
   const keepInView = useRef<L.LatLngBounds>(null);
@@ -158,7 +181,7 @@ export function GroupJourneyMap({ travel, participants, meetingDate, sharingCont
   const exit = stationExit(travel);
   const end = exit ? "dhoby-exit-a" : travel.venueId;
   const destination = coordinates[end];
-  useEffect(() => { heading.current?.focus(); }, []);
+  useEffect(() => { if (focusOnMount) heading.current?.focus(); }, [focusOnMount]);
   const datedRoutes = Boolean(meetingDate && destination && travel.scenarioId === "normal_evening");
   const members = participants.flatMap((person, index) => {
     const start = person.startingArea.toLowerCase();
@@ -206,6 +229,8 @@ export function GroupJourneyMap({ travel, participants, meetingDate, sharingCont
     })
       .setView([1.31, 103.83], 12);
     instance.createPane("journeyOverview").style.zIndex = "240";
+    instance.createPane("journeyArt").style.zIndex = "280";
+    instance.createPane("journeyStops").style.zIndex = "430";
     instance.createPane("journeyTrace").style.zIndex = "440";
     L.control.zoom({ position: "topright" }).addTo(instance);
     map.current = instance;
@@ -240,14 +265,17 @@ export function GroupJourneyMap({ travel, participants, meetingDate, sharingCont
     setTilesUnavailable(false);
     if (view === "journeys") {
       const overview = addOverviewLayer(instance);
-      return () => { overview.remove(); };
+      const update = () => instance.getContainer().classList.toggle("cv-show-stops", instance.getZoom() >= 12.5);
+      update();
+      instance.on("zoomend", update);
+      return () => { instance.off("zoomend", update); overview.remove(); };
     }
     const streets = L.tileLayer("https://www.onemap.gov.sg/maps/tiles/Default/{z}/{x}/{y}.png", {
       attribution: source, minNativeZoom: 11, maxNativeZoom: 19,
     }).addTo(instance);
     streets.on("tileerror", () => setTilesUnavailable(true));
     streets.on("tileload", () => setTilesUnavailable(false));
-    return () => { streets.off().remove(); };
+    return () => { streets.remove().off(); };
   }, [view]);
 
   const markerKey = JSON.stringify(members.map(({ id, name, startingArea, point, color, start, departure }) =>
@@ -261,17 +289,31 @@ export function GroupJourneyMap({ travel, participants, meetingDate, sharingCont
   const activeJourney = activeRoute?.journey;
   const checkingRoute = Boolean(datedRoutes && current?.departure.match(/^\d\d:\d\d$/) && !activeRoute);
   const destinationName = travel.venueName;
+  const destinationStation = travel.mrtStation.split(" MRT")[0];
+  const backup = travel.participantCards.some(card => card.usingBackupRoute);
+  const guides = useMemo(() => new Map(visible.map((person) => [
+    person.id, view === "journeys" ? stationGuide(person.station, destinationStation, backup) : undefined,
+  ])), [visible, view, destinationStation, backup]);
+  // OneMap geometry always takes precedence. Schematic lines belong on the overview only.
+  const paths = useMemo(() => new Map(visible.map((person) => {
+    const journey = results[journeyKey(person.start, person.departure)]?.journey;
+    return [person.id, journey?.paths.length ? journey : guides.get(person.id)];
+  })), [visible, results, guides]);
+  const activePath = currentId ? paths.get(currentId) : undefined;
+  const hasGuides = visible.some(({id}) => paths.get(id) && paths.get(id) === guides.get(id));
+  const hasTransit = visible.some(({id}) => paths.get(id) && paths.get(id) !== guides.get(id));
+  const hasWalk = [...paths.values()].some(path => path?.pathModes.includes("Walk"));
 
   useEffect(() => {
     if (!overlays.current || !destination) return;
     const layers = overlays.current.pins.clearLayers();
     markers.current.clear();
-    const meetupLabel = document.createElement("span");
-    meetupLabel.textContent = "Meet here";
+    const meet = L.tooltip({ direction: "center", permanent: true, className: "cv-map-meet-label", opacity: 1 })
+      .setLatLng(destination).setContent("Meet here").addTo(layers);
+    labels.current = [{ tooltip: meet, ids: [], meetup: true }];
     L.marker(destination, {
-      icon: markerIcon("★", "#C9A24B", true), title: destinationName, zIndexOffset: 1000,
-    }).bindTooltip(meetupLabel, {
-      direction: "top", offset: [0, -20], permanent: true, className: "cv-map-meet-label", opacity: 1,
+      icon: markerIcon("", "#ffcf37", true), title: destinationName, zIndexOffset: 1000,
+      interactive: false, keyboard: false,
     }).addTo(layers);
     const groupByPoint = new Map<string, typeof visible>();
     for (const person of visible) {
@@ -280,14 +322,11 @@ export function GroupJourneyMap({ travel, participants, meetingDate, sharingCont
     }
     let pinDelay = 50;
     for (const group of groupByPoint.values()) {
-      const nearMeetup = (map.current?.distance(group[0].point, destination) ?? Infinity) < 300;
-      L.tooltip({
-        direction: nearMeetup ? "bottom" : "top", offset: [0, nearMeetup ? 19 : -19],
-        permanent: true, className: "cv-map-origin-label", opacity: 1,
-      })
+      const tooltip = L.tooltip({ direction: "center", permanent: true, className: "cv-map-origin-label", opacity: 1 })
         .setLatLng(group[0].point).setContent(stationLabel(group)).addTo(layers);
+      labels.current.push({ tooltip, ids: group.map(person => person.id) });
       group.forEach((person, index) => {
-        const offset = (index - (group.length - 1) / 2) * 32;
+        const offset = (index - (group.length - 1) / 2) * 34;
         const marker = L.marker(person.point, {
           icon: markerIcon(initialsFor(person.name), person.color, false, offset, pinDelay), title: `${person.name} · ${person.station} MRT`,
         })
@@ -302,9 +341,8 @@ export function GroupJourneyMap({ travel, participants, meetingDate, sharingCont
     if (!map.current || !overlays.current || !destination) return;
     const instance = map.current;
     const layers = overlays.current.routes;
-    const journeys = new Map(visible.map((person) => [person.id, results[journeyKey(person.start, person.departure)]?.journey]));
     for (const [id, route] of routeLayers.current) {
-      if (journeys.get(id) === route.journey) continue;
+      if (paths.get(id) === route.journey) continue;
       for (const { casing, line } of route.strokes) {
         layers.removeLayer(casing);
         layers.removeLayer(line);
@@ -314,7 +352,7 @@ export function GroupJourneyMap({ travel, participants, meetingDate, sharingCont
     const bounds = L.latLngBounds([destination]);
     for (const person of visible) {
       bounds.extend(person.point);
-      const journey = journeys.get(person.id);
+      const journey = paths.get(person.id);
       if (!journey) continue;
       const drawn = routeLayers.current.get(person.id);
       const strokes = drawn?.strokes ?? journey.paths.map((path, index) => {
@@ -346,7 +384,7 @@ export function GroupJourneyMap({ travel, participants, meetingDate, sharingCont
         fitGroupBounds(instance, bounds, true);
       }
     }
-  }, [datedRoutes, destination, results, visible]);
+  }, [datedRoutes, destination, results, visible, paths]);
 
   useEffect(() => {
     for (const [id, marker] of markers.current) {
@@ -358,19 +396,43 @@ export function GroupJourneyMap({ travel, participants, meetingDate, sharingCont
       const active = id === currentId;
       for (const { casing, line, walk } of strokes) {
         const weight = walk ? (active ? 5 : 3) : (active ? 6 : 4);
-        casing.setStyle({ weight: weight + 4, opacity: active ? .95 : .55 });
-        line.setStyle({ weight, opacity: active ? 1 : .58 });
+        casing.setStyle({ weight: weight + 4, opacity: active ? 1 : .85 });
+        line.setStyle({ weight, opacity: active ? 1 : .79 });
       }
     }
     for (const { casing, line } of routeLayers.current.get(currentId ?? "")?.strokes ?? []) {
       casing.bringToFront();
       line.bringToFront();
     }
-  }, [currentId, destination, destinationName, results, visible]);
+  }, [currentId, destination, destinationName, paths, visible]);
 
   useEffect(() => {
-    if (map.current && activeJourney) return traceJourney(map.current, activeJourney);
-  }, [activeJourney, currentId]);
+    const instance = map.current;
+    if (!instance || !destination) return;
+    const layout = () => placeLabels(instance, labels.current, currentId, markers.current);
+    layout();
+    instance.on("moveend resize", layout);
+    return () => { instance.off("moveend resize", layout); };
+  }, [currentId, destination, destinationName, visible, view]);
+
+  const lineColor = current?.color;
+  useEffect(() => {
+    const instance = map.current;
+    if (!instance || !currentId || !activePath || activePath !== guides.get(currentId)) return;
+    const layer = L.layerGroup().addTo(instance);
+    const stops = activePath.paths.at(-1) ?? [];
+    for (const point of stops.slice(activePath.paths.length === 1 ? 1 : 0, -1)) {
+      L.circleMarker(point, {
+        pane: "journeyStops", interactive: false, radius: 4.2, color: lineColor, weight: 2.6,
+        fillColor: "#fff", fillOpacity: 1, className: "cv-map-stop",
+      }).addTo(layer);
+    }
+    return () => { layer.remove(); };
+  }, [currentId, activePath, guides, lineColor]);
+
+  useEffect(() => {
+    if (map.current && activePath) return traceJourney(map.current, activePath);
+  }, [activePath, currentId]);
 
   if (!destination) return null;
   const simpleDuration = current?.estimate?.journeyMinutes;
@@ -388,31 +450,30 @@ export function GroupJourneyMap({ travel, participants, meetingDate, sharingCont
 
   return <section id="cv-group-journey" tabIndex={-1} className="cv-journey-map" aria-labelledby="cv-journey-map-title">
     <header className="cv-journey-map-heading">
-      <div>
+      <div className="cv-map-title"><TrainSticker /><div>
         <h2 id="cv-journey-map-title" ref={heading} tabIndex={-1}>Group journey map</h2>
         <p>{travel.venueName} · <time>{travel.meetingTime} SGT</time> · {travel.mrtStation}</p>
-      </div>
+      </div></div>
       <div className="cv-journey-map-toolbar">
         <div role="group" aria-label="Map view" className="cv-journey-view-toggle">
-          <button type="button" aria-pressed={view === "journeys"} onClick={() => setView("journeys")}>Journeys</button>
-          <button type="button" aria-pressed={view === "street"} onClick={() => setView("street")}>Street map</button>
+          <button type="button" aria-pressed={view === "journeys"} onClick={() => setView("journeys")}><Route size={16} aria-hidden="true" />Journeys</button>
+          <button type="button" aria-pressed={view === "street"} onClick={() => setView("street")}><MapIcon size={16} aria-hidden="true" />Street map</button>
         </div>
-        <button className="cv-journey-text-button" type="button" onClick={fitTrips}>Fit trips</button>
+        <button className="cv-journey-text-button" type="button" onClick={fitTrips}><Maximize size={16} aria-hidden="true" />Fit trips</button>
       </div>
     </header>
     <div ref={container} className="cv-journey-map-canvas" data-map-view={view}
-      aria-label="Interactive OneMap of shared departure stations and the confirmed meetup" />
+      aria-label="Interactive map of shared departure stations and the confirmed meetup" />
     <div className="cv-journey-map-key" aria-label="Map legend">
       <span><i className="cv-journey-key-pin" aria-hidden="true" />Meetup</span>
       {visible.length > 0 && <span><i className="cv-journey-key-origin" aria-hidden="true" />Starting station</span>}
-      {activeJourney?.paths.length ? <>
-        <span><i className="cv-journey-key-transit" aria-hidden="true" />Train or bus</span>
-        <span><i className="cv-journey-key-walk" aria-hidden="true" />Walk</span>
-      </> : null}
-      {view === "journeys" && <span><i className="cv-journey-key-guide" aria-hidden="true" />MRT network guide</span>}
+      {hasGuides && <span><i className="cv-journey-key-guide-route" aria-hidden="true" />Estimated MRT route</span>}
+      {hasTransit && <span><i className="cv-journey-key-transit" aria-hidden="true" />Train or bus</span>}
+      {hasWalk && <span><i className="cv-journey-key-walk" aria-hidden="true" />Walk</span>}
+      {view === "journeys" && <span><i className="cv-journey-key-guide" aria-hidden="true" />MRT network</span>}
     </div>
     <div className="cv-journey-map-body">
-      {tilesUnavailable && <p role="status">Map tiles are temporarily unavailable. Your trip details are below.</p>}
+      {tilesUnavailable && <p role="status">Street tiles couldn’t load. <button type="button" className="cv-journey-text-button" onClick={() => setView("journeys")}>Show the journey map</button></p>}
       {sharingControls}
       <div className="cv-journey-list-heading">
         <h4>Starting stations</h4>
@@ -454,9 +515,10 @@ export function GroupJourneyMap({ travel, participants, meetingDate, sharingCont
         </div>
         <dl className="cv-journey-metrics">
           <div><dt>Journey</dt><dd>{estimateMinutes == null ? "Unavailable" : `${estimateMinutes} min`}</dd></div>
-          <div><dt>{activeJourney ? "Route checked for" : "Estimated leave-by"}</dt>
-            <dd>{activeJourney ? current.departure + " SGT" : departure ?? "Unavailable"}</dd></div>
-          <div><dt>Estimated fare</dt><dd>{activeJourney?.fare == null ? "Unavailable" : fare.format(activeJourney.fare)}</dd></div>
+          <div><dt>{useSampleTimes ? "Sample departure" : activeJourney ? "Route checked for" : "Estimated leave-by"}</dt>
+            <dd>{useSampleTimes ? current.leaveBy + " SGT" : activeJourney ? current.departure + " SGT" : departure ?? "Check directions"}</dd></div>
+          {activeJourney?.fare != null ? <div><dt>Estimated fare</dt><dd>{fare.format(activeJourney.fare)}</dd></div>
+            : <div><dt>Meet by</dt><dd>{travel.meetingTime} SGT</dd></div>}
         </dl>
         {activeJourney ? <>
           <p>OneMap estimate{activeJourney.arrival && ` · Arrival ${activeJourney.arrival} SGT`}</p>
@@ -471,13 +533,13 @@ export function GroupJourneyMap({ travel, participants, meetingDate, sharingCont
           {current.estimate && <p>{routeToMeetingPoint(current.estimate.lineSummary, exit)}</p>}
           <p>{checkingRoute ? "Checking OneMap…"
             : travel.scenarioId !== "normal_evening" ? "Disruption simulation · sample estimate"
-              : !meetingDate ? "Sample estimate · choose a dated outing for OneMap routes."
+              : !meetingDate ? "Sample journey · estimated from MRT stops and transfers."
                 : routeUnavailable(activeRoute?.reason)}</p>
         </>}
         <a href={"https://www.google.com/maps/dir/?" + new URLSearchParams({
           api: "1", travelmode: "transit", origin: current.point.join(","), destination: destination.join(","),
         })} target="_blank" rel="noopener noreferrer">Open transit directions</a>
-        {datedRoutes && <details className="cv-journey-departure" key={current.id}>
+        {datedRoutes && activeRoute?.reason !== "not_configured" && activeRoute?.reason !== "auth_failed" && <details className="cv-journey-departure" key={current.id}>
           <summary>Check a different departure time</summary>
           <form key={current.departure} onSubmit={(event) => {
             event.preventDefault();

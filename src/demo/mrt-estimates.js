@@ -53,11 +53,12 @@ function buildMrtPlatformGraph() {
 
 // Estimate the fastest path to each meetup station using train hops, transfer time and an initial wait.
 // Use the same estimates in the planner and personal travel view.
-function typicalMrtJourney(origin, destination) {
+function typicalMrtJourney(origin, destination, stops) {
   mrtPlatformGraph ??= buildMrtPlatformGraph();
   const { platforms, platformsByStation } = mrtPlatformGraph;
   const starts = platformsByStation.get(origin);
   if (!starts) return null;
+  stops?.push(origin);
   if (origin === destination) return { normalMinutes: 5, lineSummary: "Already at " + destination + " MRT. Walk to the meetup." };
 
   if (!estimatesByDestination.has(destination)) {
@@ -90,6 +91,7 @@ function typicalMrtJourney(origin, destination) {
     const from = platforms.get(id);
     const to = platforms.get(next.get(id));
     if (from.service !== to.service) continue;
+    stops?.push(to.station);
     const current = legs.at(-1);
     if (current?.service === from.service) current.destination = to.station;
     else legs.push({ service: from.service, destination: to.station });

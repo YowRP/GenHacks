@@ -400,7 +400,7 @@ export function computeMeetupPlan({
   };
 }
 
-export function computeQuickMeetup({ occasion, participants }) {
+export function computeQuickMeetup({ occasion, participants, freeOnly = false }) {
   const lowestVenueSpend = Math.min(...DEMO_VENUES.map((venue) => venue.estimatedSpendCents));
   const timeOutcome = participants.some((person) => person.maxBudgetCents < lowestVenueSpend)
     ? { outcome: "time", minimumSpendCents: lowestVenueSpend } : { outcome: "time" };
@@ -415,10 +415,10 @@ export function computeQuickMeetup({ occasion, participants }) {
     });
   }
 
-  const paid = planBetween(first, last);
+  const paid = freeOnly ? null : planBetween(first, last);
   const fits = (option) => option.onTimeCount === participants.length &&
     option.meetsAllRequirements && option.withinEveryonesBudget;
-  if (fits(paid.recommended)) return { outcome: "paid", option: paid.recommended };
+  if (paid && fits(paid.recommended)) return { outcome: "paid", option: paid.recommended };
 
   const spot = freeQuickMeetupPoint;
   const firstFree = Math.max(first, spot.openingMinutes);
@@ -426,6 +426,7 @@ export function computeQuickMeetup({ occasion, participants }) {
   const free = firstFree <= lastFree ? planBetween(firstFree, lastFree, [spot]).recommended : undefined;
   const options = free && fits(free) ? { option: free } : {};
 
+  if (freeOnly) return options.option ? { outcome: "free", ...options } : timeOutcome;
   return paid.minimumAvailableSpendCents === null
     ? { ...timeOutcome, ...options }
     : { outcome: "budget", minimumSpendCents: paid.minimumAvailableSpendCents, ...options };

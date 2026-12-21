@@ -90,13 +90,14 @@ function replyDeadline(value, dates, now) {
   return deadline > now && deadline <= Date.parse(dates[0] + "T23:59:00+08:00") ? deadline : NaN;
 }
 
-function datePoll(outing, hasPlan) {
+function datePoll(outing, hasPlan, env) {
   const dates = outingDateOptions(outing);
   return {
     dateOptions: dates,
     replyDeadline: outing.reply_deadline,
     repliesClosed: outing.reply_deadline != null && outing.reply_deadline <= Date.now(),
     meetingDate: hasPlan || dates.length === 1 ? outing.outing_date : undefined,
+    calendarClientId: env?.GOOGLE_CALENDAR_CLIENT_ID?.trim() || undefined,
   };
 }
 
@@ -117,9 +118,10 @@ export async function sharedMeetups(request, db, env) {
       return json({ error: "Enter a brief and choose one to five guests." }, 400);
     }
     const requested = outingDates ?? (outingDate === undefined ? undefined : [outingDate]);
-    if (requested !== undefined && (!Array.isArray(requested) || requested.length < 1 || requested.length > 3 ||
+    if (requested !== undefined && (!Array.isArray(requested) || requested.length < 1 ||
+        requested.length > outingOptions.maximumDateOptions ||
         !requested.every(validOutingDate) || new Set(requested).size !== requested.length)) {
-      return json({ error: "Choose one to three distinct outing dates." }, 400);
+      return json({ error: "Choose up to " + outingOptions.maximumDateOptions + " distinct outing dates." }, 400);
     }
     const dates = requested ? [...requested].sort() : undefined;
     const now = Date.now();
@@ -152,7 +154,7 @@ export async function sharedMeetups(request, db, env) {
   if (path === "/api/shared/quick-review") {
     if (body.token !== meetup.owner_token) return json({ error: "Invalid host link" }, 403);
     if (outing) return json({ error: "Use the outing review for this plan." }, 409);
-    return publishQuickReview(db, meetup, body);
+    return publishQuickReview(db, meetup, body, Boolean(env?.GOOGLE_PLACES_API_KEY?.trim()));
   }
 
   if (path === "/api/shared/host") {
@@ -162,7 +164,7 @@ export async function sharedMeetups(request, db, env) {
     const { saved, current } = quickReviewStatus(meetup);
     const draft = outing?.proposal ? JSON.parse(outing.proposal) : null;
     const plannedHostReply = outing ? draft?.hostReply : saved?.hostReply;
-    const poll = outing ? datePoll(outing, draft?.plan) : undefined;
+    const poll = outing ? datePoll(outing, draft?.plan, env) : undefined;
     const dateReplyCounts = poll?.dateOptions.length > 1 ? poll.dateOptions.map((date) => ({
       date, available: results.filter(({ reply }) => reply && JSON.parse(reply).availableDates?.includes(date)).length,
     })) : undefined;
@@ -228,6 +230,35 @@ export async function sharedMeetups(request, db, env) {
   const guest = isHost ? null : await db.prepare("SELECT slot,label,reply FROM meetup_guests WHERE meetup_id=? AND token=?")
     .bind(body.id, body.token).first();
 
+  if (path === "/api/shared/chat") {
+    if (!isHost && !guest) return json({ error: "Invalid meetup link." }, 403);
+    const sender = isHost ? -1 : guest.slot;
+    if (body.message !== undefined) {
+      const message = typeof body.message === "string" ? body.message.trim() : "";
+      if (!message || message.length > 360 || /#(?:guest|host)\//i.test(message)) {
+        return json({ error: "Use 1–360 characters and keep invite links private." }, 400);
+      }
+      const now = Date.now();
+      const writes = await db.batch([
+        db.prepare(`INSERT INTO meetup_messages(meetup_id,sender,message,sent_at)
+          SELECT ?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM meetup_messages
+          WHERE meetup_id=? AND sender=? AND sent_at>?)`).bind(body.id,sender,message,now,body.id,sender,now-1000),
+        db.prepare(`DELETE FROM meetup_messages WHERE meetup_id=? AND id <=
+          (SELECT id FROM meetup_messages WHERE meetup_id=? ORDER BY id DESC LIMIT 1 OFFSET 60)`)
+          .bind(body.id,body.id),
+      ]);
+      if (!writes[0].meta.changes) return json({ error: "Give it a second before sending again." },429);
+    } else if (Number.isSafeInteger(body.remove)) {
+      await db.prepare("DELETE FROM meetup_messages WHERE meetup_id=? AND id=? AND sender=?")
+        .bind(body.id,body.remove,sender).run();
+    }
+    const {results} = await db.prepare(`SELECT m.id, m.message, m.sent_at AS sentAt,
+      m.sender AS sender, COALESCE(g.label,'Host') AS name FROM meetup_messages AS m
+      LEFT JOIN meetup_guests AS g ON g.meetup_id=m.meetup_id AND g.slot=m.sender
+      WHERE m.meetup_id=? ORDER BY m.id`).bind(body.id).all();
+    return json({messages: results.map(row => ({...row, mine: row.sender===sender}))});
+  }
+
   if (["/api/shared/quick-places", "/api/shared/quick-confirm-place", "/api/shared/quick-place-details"].includes(path)) {
     if ((!isHost && !guest) || (path === "/api/shared/quick-confirm-place" && !isHost)) {
       return json({ error: "Only the host can confirm a meetup place." }, 403);
@@ -268,7 +299,7 @@ export async function sharedMeetups(request, db, env) {
     const outingDraft = outing?.proposal ? JSON.parse(outing.proposal) : null;
     return json({
       slot: guest.slot, label: guest.label, brief: meetup.brief, outing: Boolean(outing),
-      ...(outing ? datePoll(outing, outingDraft?.plan) : {}),
+      ...(outing ? datePoll(outing, outingDraft?.plan, env) : {}),
       outingReview: outingDraft || outing?.published_version > 0 ? {
         selfApproved: Boolean(JSON.parse(outing.approvals)["guest" + guest.slot]),
         needsUpdate: !outingDraft, blocked: Boolean(outingDraft?.blocker), voting: Boolean(outingDraft?.ballots),

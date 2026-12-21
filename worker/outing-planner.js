@@ -1,5 +1,4 @@
-function plannedArrival(person, meeting, duration) {
-  const earliest = parseTimeMinutes(person.availabilityStart);
+function plannedArrival(person, meeting, { earliest, duration }) {
   const leave = Math.max(earliest, meeting - duration - 5);
   return { label: person.name, eta: formatMinutesToHHMM(leave + duration),
     leaveBy: formatMinutesToHHMM(leave), departureBuffer: meeting - duration - leave };
@@ -41,8 +40,17 @@ function outingSearchArea(people) {
   return nearby.sort((first, second) => first.longest - second.longest)[0];
 }
 
+function applyCalendarWindows(ranges, windows, beforeActivity, afterActivity) {
+  return ranges.flatMap(([start, end]) => windows.flatMap(([freeFrom, freeUntil]) => {
+    const first = Math.max(start, freeFrom + beforeActivity);
+    const last = Math.min(end, freeUntil - afterActivity);
+    return first <= last ? [[first, last]] : [];
+  }));
+}
+
 function findOuting(people, date, {
   lockedPlan, delayMinutes = 0, shelterOnly = false, compareOptions = false, checkedJourneys, mealsOverride,
+  meetingAt, meetingFrom = 0,
 } = {}) {
   const { activities, meals, areas, transport } = outingCatalogue;
   const day = new Date(date + "T12:00:00Z").getUTCDay();
@@ -54,6 +62,7 @@ function findOuting(people, date, {
   let verifiedRequirements = false;
   let withinBudget = false;
   let hoursFit = false;
+  let calendarBlocked = false;
   const lockedId = lockedPlan?.activity.id ?? (lockedPlan?.activity.name === "Guided art jamming" ? "dhoby-art" : undefined);
 
   for (const activity of activities) {
@@ -67,6 +76,7 @@ function findOuting(people, date, {
     const estimatedTrips = people.map((person) => ({
       duration: getJourneyForParticipant(venue, person).normalMinutes,
       earliest: parseTimeMinutes(person.availabilityStart),
+      calendar: person.calendarAvailability?.[date],
     }));
     const [opens, closes] = hoursOn(activity, day);
     if (requirements.has("step_free_venues") && !activity.requirements.includes("step_free_venues")) continue;
@@ -89,14 +99,37 @@ function findOuting(people, date, {
       const trips = checked ? estimatedTrips.map((trip, index) => ({ ...trip, duration: checked[index] })) : estimatedTrips;
       const firstArrival = Math.max(...trips.map((trip) => trip.earliest + trip.duration));
       const [mealOpens, mealCloses] = hoursOn(meal, day);
-      const firstStart = Math.max(firstArrival + activity.fromMeetup, opens, mealOpens - activity.minutes - walk);
-      const start = lockedPlan ? parseTimeMinutes(lockedPlan.activity.start) + delayMinutes : Math.ceil(firstStart / 15) * 15;
+      const outingLength = activity.minutes + walk + meal.minutes;
+      const firstStart = Math.max(firstArrival + activity.fromMeetup, opens, mealOpens - activity.minutes - walk,
+        meetingFrom + activity.fromMeetup);
+      const lastStart = Math.min(closes - Math.max(activity.lastEntry ?? 0, activity.minutes), mealCloses - outingLength,
+        1439 - outingLength);
+      const fixedStart = lockedPlan ? parseTimeMinutes(lockedPlan.activity.start) + delayMinutes
+        : meetingAt === undefined ? undefined : meetingAt + activity.fromMeetup;
+      const firstSlot = fixedStart ?? Math.ceil(firstStart / 15) * 15;
+      if (firstSlot < firstStart || firstSlot > lastStart) continue;
+      hoursFit = true;
+      if (firstSlot + outingLength > finishBy) continue;
+
+      let ranges = [[firstSlot, fixedStart ?? Math.min(lastStart, finishBy - outingLength)]];
+      for (const trip of trips) {
+        if (trip.calendar) ranges = applyCalendarWindows(ranges, trip.calendar, trip.duration + activity.fromMeetup, outingLength);
+      }
+      const start = ranges.map(([first, last]) => {
+        const slot = fixedStart ?? Math.ceil(first / 15) * 15;
+        return slot <= last ? slot : Infinity;
+      }).find(Number.isFinite);
+      if (start === undefined) {
+        calendarBlocked = true;
+        continue;
+      }
       const dinner = start + activity.minutes + walk;
       const finish = dinner + meal.minutes;
-      if (start < firstStart || start > closes - (activity.lastEntry ?? 0) || start + activity.minutes > closes ||
-        dinner < mealOpens || finish > mealCloses || finish >= 1440) continue;
-      hoursFit = true;
-      if (finish > finishBy) continue;
+      const meeting = start - activity.fromMeetup;
+      const scheduledTrips = trips.map((trip) => {
+        const freeWindow = trip.calendar?.find(([first, last]) => first <= meeting - trip.duration && last >= finish);
+        return { ...trip, earliest: freeWindow?.[0] ?? trip.earliest };
+      });
 
       const supported = new Set([...activity.moods, ...meal.moods, ...activity.interests, ...meal.interests,
         ...activity.preferences, ...meal.preferences]);
@@ -106,7 +139,7 @@ function findOuting(people, date, {
         return [desired.filter((tag) => supported.has(tag)).length / desired.length];
       });
       candidates.push({
-        activity, activityCost, meal, area, venue, destination, trips, walk, start, dinner, finish, total,
+        activity, activityCost, meal, area, venue, destination, trips: scheduledTrips, walk, start, dinner, finish, total,
         guestsWithPreferences: matches.length,
         preferenceCoverage: matches.filter((value) => value > 0).length,
         preferenceFit: matches.reduce((sum, value) => sum + value, 0),
@@ -126,6 +159,7 @@ function findOuting(people, date, {
       ? "No cheaper meal in the catalogue fits the current plan’s timing and group limits."
       : !verifiedRequirements ? "The catalogue has no combination with all required venue or meal details verified."
       : !withinBudget ? "No matching combination fits the group’s spending limits."
+      : calendarBlocked ? "A calendar conflict leaves too little shared time for the travel, activity and meal."
       : !hoursFit ? "After allowing for travel, the activity and meal can’t both fit within the listed venue hours."
       : "The group has too little shared time for the activity and meal after everyone arrives.";
     return { reason, searchLate: !lockedPlan && withinBudget && !hoursFit,
@@ -133,6 +167,7 @@ function findOuting(people, date, {
       : lockedPlan ? "The current itinerary is still available to review."
         : !verifiedRequirements ? "Keep essential requirements in place and check whether another venue or area can meet them."
           : !withinBudget ? "Try a lower-cost activity or meal. Guests can privately review their own spending limits."
+            : calendarBlocked ? "Try another date or ask the group to refresh their calendar availability."
             : !hoursFit ? "Try an earlier time or check nearby venues with later hours on the outing date."
             : "Ask everyone to check when they can leave and when they need to finish, or try another date." };
   }
@@ -191,19 +226,19 @@ function describeOuting(best, people, interests, requirements, transport, checke
     travel: {
       venue: meetup, venueId: area.venueId, meetingTime, station: venue.mrtStation, etaBasis: "leave_by",
       ...(checkedMeetupPoints && { travelSource: "onemap" }),
-      arrivals: people.map((person, index) => plannedArrival(person, meeting, trips[index].duration)),
+      arrivals: people.map((person, index) => plannedArrival(person, meeting, trips[index])),
     },
   };
 }
 
-async function rankOutingByRealTravel(people, date, draft, env, shelterOnly) {
+async function rankOutingByRealTravel(people, date, draft, env, shelterOnly, meetingAt) {
   if (!draft.shortlist?.size || (!env?.ONEMAP_ROUTING_TOKEN?.trim() && !hasOneMapAccount(env ?? {}))) return draft;
   const token = await oneMapToken(env).catch(() => null);
   if (!token) return draft;
   const signal = AbortSignal.timeout(8000);
   const checked = await checkOutingJourneys(people, date, draft.shortlist, env, token, signal);
   if (checked.size < Math.min(2, draft.shortlist.size)) return draft;
-  const ranked = findOuting(people, date, { checkedJourneys: checked, shelterOnly, compareOptions: true });
+  const ranked = findOuting(people, date, { checkedJourneys: checked, shelterOnly, compareOptions: true, meetingAt });
   if (ranked.plan) return ranked;
   return checked.size === draft.shortlist.size ? {
     reason: "The checked journeys leave too little time for the group and the venues’ listed hours.",

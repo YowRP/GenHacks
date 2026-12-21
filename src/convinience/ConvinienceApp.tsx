@@ -1,6 +1,8 @@
-import { useEffect, useState } from "react";
-import { ArrowRight } from "lucide-react";
-import { MeetupHeader, SharedMeetup } from "./SharedMeetup";
+import { lazy, Suspense, useEffect, useState } from "react";
+import { ArrowLeft, ArrowRight, SlidersHorizontal, UserRound, Users } from "lucide-react";
+import { PlanIcon } from "./OutingArt";
+import { MeetupHeader } from "./MeetupHeader";
+import { SharedMeetup } from "./SharedMeetup";
 import { openTravel } from "./TravelOverview";
 import { TravelPanel } from "./TravelPanel";
 import { MrtDataCredit, StationField } from "./StationField";
@@ -8,6 +10,8 @@ import { BudgetField, meetupBudgets } from "./BudgetField";
 import { INITIAL_PARTICIPANTS } from "./contract";
 import type { ConfirmedMeetupView, ParticipantPrivateInput, PlanResponse } from "./contract";
 import { defaultStations, stations, useMeetupFragment, validBudget, validTime } from "./meetupApi";
+
+const Saturday = lazy(() => import("./Saturday"));
 
 const companionLabels = {
   solo: "You",
@@ -21,9 +25,9 @@ const maxCompanions = 5;
 const profileKey = "convinience.personal.v1";
 
 const samplePresets = [
-  { href: "#sample/solo", label: "Sample 1 · Solo trip", startingStations: ["one-north"] },
+  { href: "#sample/solo", label: "Solo trip", startingStations: ["one-north"] },
   {
-    href: "#sample/five", label: "Sample 2 · Five people",
+    href: "#sample/five", label: "Five people",
     startingStations: ["one-north", "Serangoon", "Tampines", "Jurong East", "Punggol"],
     availability: { availabilityStart: "17:30", availabilityEnd: "21:00" },
   },
@@ -76,6 +80,14 @@ async function post<T>(endpoint: string, body: object, signal?: AbortSignal): Pr
 
 export function ConvinienceApp() {
   const fragment = useMeetupFragment();
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: "instant" });
+  }, [fragment]);
+  if (/^#demo(?:\/|$)/.test(fragment)) {
+    return <Suspense fallback={<p role="status" className="cv-shell">Getting the group together…</p>}>
+      <Saturday fragment={fragment} />
+    </Suspense>;
+  }
   const preset = samplePresets.find(({ href }) => href === fragment);
   return preset || fragment === "#sample"
     ? <SamplePlanner key={fragment} preset={preset} />
@@ -93,13 +105,23 @@ function SamplePlanner({ preset }: { preset?: SamplePreset }) {
   const [budget, setBudget] = useState(3000);
   const [participants, setParticipants] = useState(() => people.slice(0, size));
   const [plan, setPlan] = useState<PlanResponse>();
-  const [travel, setTravel] = useState<ConfirmedMeetupView>();
+  // A sample uses only this tab's history. No trip data goes into the shared URL.
+  const [travel, setTravel] = useState<ConfirmedMeetupView | undefined>(() => {
+    const saved = history.state?.sample;
+    return location.pathname === "/travel" && saved?.key === location.hash ? saved.travel : undefined;
+  });
+  const [showTravel, setShowTravel] = useState(Boolean(travel));
   useEffect(() => {
-    if (location.pathname === "/travel") {
-      history.replaceState(null, "", "/" + location.search + location.hash);
+    if (location.pathname !== "/travel") return;
+    if (!travel && !preset) history.replaceState(null, "", "/" + location.search + location.hash);
+    if (travel && history.state?.sample?.participants) {
+      const restored = history.state.sample.participants;
+      setPeople(all => [...restored, ...all.slice(restored.length)]);
+      setParticipants(restored);
+      setSize(restored.length);
+      setGroupType(restored.length === 1 ? "solo" : "friends");
     }
   }, []);
-  const [showTravel, setShowTravel] = useState(false);
   useEffect(() => {
     const sync = () => setShowTravel(location.pathname === "/travel");
     window.addEventListener("popstate", sync);
@@ -165,22 +187,31 @@ function SamplePlanner({ preset }: { preset?: SamplePreset }) {
   const worksForEveryone = recommendation &&
     recommendation.onTimeCount === recommendation.totalParticipants &&
     recommendation.meetsAllRequirements && recommendation.withinEveryonesBudget;
+  useEffect(() => {
+    if (preset && !travel && recommendation && worksForEveryone && location.pathname === "/travel") {
+      void updateTravel("normal_evening");
+    }
+  }, [recommendation]);
+
   async function updateTravel(scenarioId: "normal_evening" | "rain_mrt_disruption", useBackupRoute = false) {
     if (!recommendation) return;
     setPending(true);
     setError("");
     try {
-      setTravel(await post<ConfirmedMeetupView>("confirm", {
+      const next = await post<ConfirmedMeetupView>("confirm", {
         venueId: recommendation.venueId,
         meetingTime: recommendation.meetingTime,
         scenarioId,
         useBackupRoute,
         participants,
-      }));
+      });
+      setTravel(next);
       if (!showTravel) {
         openTravel();
         setShowTravel(true);
+        window.scrollTo(0,0);
       }
+      history.replaceState({sample:{key:location.hash, travel:next, participants}}, "");
     } catch {
       setError("Couldn’t load the route. Try again.");
     } finally {
@@ -189,8 +220,8 @@ function SamplePlanner({ preset }: { preset?: SamplePreset }) {
   }
 
   const recommendationPanel = recommendation ? (
-    <>
-      <div className="cv-rec-primary">
+    <div className="cv-rec-primary cv-sample-result">
+      <div aria-live="polite" aria-atomic="true">
         <h3>{recommendation.venueName}</h3>
         <p className="cv-slim-time">{recommendation.meetingTime} SGT</p>
         <p>{recommendation.mrtStation} · {recommendation.longestJourneyMinutes} min longest trip</p>
@@ -200,30 +231,37 @@ function SamplePlanner({ preset }: { preset?: SamplePreset }) {
         onClick={() => void updateTravel("normal_evening")}>
         {preset ? "Open sample map" : "Confirm meetup"} <ArrowRight size={16} aria-hidden="true" />
       </button>
-    </>
+    </div>
   ) : !error && budgetValid && <p role="status">{canSearch ? "Finding a place and time…" : "There’s no shared one-hour window. Check the group’s availability."}</p>;
 
   return (
     <div className="cv-shell cv-slim">
       <MeetupHeader sample />
-      <nav className="cv-journey-nav cv-sample-nav" aria-label="Meetup samples">
-        {samplePresets.map(({ href, label }) => (
-          <a key={href} href={href} aria-current={preset?.href === href ? "page" : undefined}>{label}</a>
-        ))}
-      </nav>
+      <div className="cv-sample-head">
+        <div><h1>Sample planner</h1><a href="/#demo">Try the group outing demo</a></div>
+        <nav className="cv-sample-nav" aria-label="Meetup samples">
+          <a href="#sample" aria-current={!preset ? "page" : undefined}>
+            <SlidersHorizontal size={17} aria-hidden="true" /> Custom
+          </a>
+          {samplePresets.map(({ href, label }, index) => (
+            <a key={href} href={href} aria-current={preset?.href === href ? "page" : undefined}>
+              {index ? <Users size={17} aria-hidden="true" /> : <UserRound size={17} aria-hidden="true" />}{label}
+            </a>
+          ))}
+        </nav>
+      </div>
       {error && <p className="cv-banner-error" role="alert">{error}</p>}
       <main className="cv-grid">
         {travel && showTravel ? <>
-          <TravelPanel travel={travel} participants={participants} pending={pending} updateTravel={updateTravel} meetingDate={meetingDate} />
-          <button className="cv-btn-secondary" disabled={pending} onClick={() => {
+          <button className="cv-btn-secondary cv-back" disabled={pending} onClick={() => {
             history.replaceState(null, "", "/" + location.search + location.hash);
             setShowTravel(false);
-          }}>Back to meetup planner</button>
-        </> : <section className="cv-card">
-          <div className="cv-card-head"><h2>Pick a place and time</h2></div>
-          <p>{preset ? "This sample is ready to try. You can edit the stations, times and budget below."
-            : "Start with your MRT station and available time. Add the people you’re meeting. Travel times are sample estimates."}</p>
-          {preset && recommendationPanel}
+          }}><ArrowLeft size={17} aria-hidden="true" /> Back to meetup planner</button>
+          <TravelPanel travel={travel} participants={participants} pending={pending} updateTravel={updateTravel} meetingDate={meetingDate} />
+        </> : <section className="cv-card cv-sample-form">
+          <div className="cv-card-head"><PlanIcon outing={false} /><h2>Pick a place and time</h2></div>
+          <p>Change the stations, times or budget to see your recommendation update. Travel times are estimates.</p>
+          {recommendationPanel}
           <div className="cv-group-inputs">
             <fieldset disabled={pending}>
               <legend>Who’s going?</legend>
@@ -267,15 +305,15 @@ function SamplePlanner({ preset }: { preset?: SamplePreset }) {
               </select>
             </fieldset>
             <fieldset disabled={pending}>
-              <legend>Budget</legend>
-              <BudgetField label="Per person" value={budget} presets={meetupBudgets} onChange={(cents) => {
+              <legend className="cv-visually-hidden">Budget</legend>
+              <BudgetField label="Budget per person" value={budget} presets={meetupBudgets} onChange={(cents) => {
                 setBudget(cents);
                 updateInputs(people, size);
               }} />
             </fieldset>
           </div>
           {!preset && <p>Your station and availability are remembered on this browser.</p>}
-          <div className="cv-group-inputs">
+          <div className="cv-group-inputs cv-sample-people">
             {participants.map((person) => (
               <fieldset key={person.id} disabled={pending}>
                 <legend>{person.name}</legend>
@@ -291,7 +329,6 @@ function SamplePlanner({ preset }: { preset?: SamplePreset }) {
               </fieldset>
             ))}
           </div>
-          {!preset && recommendationPanel}
         </section>}
       </main>
       <MrtDataCredit />

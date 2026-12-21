@@ -1,8 +1,10 @@
 import { useCallback, useState } from "react";
 import type { ReactNode } from "react";
+import { Check, Clock3, MapPin, PiggyBank, Sparkles, Star, TrainFront, Wallet } from "lucide-react";
 import { finishTimeNeedsDay, sharedPost, useMeetupStatus, validBudget, validReply } from "./meetupApi";
-import type { MeetupLink, MeetupReply, OutingItinerary, OutingVotingState } from "./meetupApi";
+import type { MeetupLink, MeetupReply, OutingItinerary, OutingTimes, OutingVotingState } from "./meetupApi";
 import outingOptions from "./outingOptions.json";
+import { WeatherReport, isWet } from "./WeatherReport";
 import { useTravelWeather } from "./useTravelWeather";
 import { OutingTripCheck } from "./OutingTripCheck";
 import { OutingPlaces, SelectedGoogleRestaurant } from "./OutingPlaces";
@@ -10,6 +12,7 @@ import { OutingPlaces, SelectedGoogleRestaurant } from "./OutingPlaces";
 const money = new Intl.NumberFormat("en-SG", { style: "currency", currency: "SGD", currencyDisplay: "narrowSymbol" });
 const dollars = (cents: number) => "S" + money.format(cents / 100);
 const dateLabel = new Intl.DateTimeFormat("en-SG", { dateStyle: "long", timeZone: "Asia/Singapore" });
+const labelDate = (date: string) => dateLabel.format(new Date(date + "T00:00:00+08:00"));
 
 function tripRange({ shortestJourney, longestJourney }: NonNullable<OutingItinerary["comparison"]>) {
   return (shortestJourney === longestJourney ? longestJourney : `${shortestJourney}–${longestJourney}`) + " min";
@@ -27,7 +30,8 @@ function SearchNearby({ area, late = false }: { area: string; late?: boolean }) 
 function replySignature(reply: MeetupReply) {
   const { startingArea, availabilityStart, availabilityEnd, maxBudgetCents, preference, mood, interests, requirements } = reply;
   return JSON.stringify([startingArea, availabilityStart, availabilityEnd, Boolean(reply.availabilityEndNextDay), maxBudgetCents, preference, mood ?? "",
-    [...interests ?? []].sort(), [...requirements ?? []].sort(), reply.availableDates && [...reply.availableDates].sort()]);
+    [...interests ?? []].sort(), [...requirements ?? []].sort(), reply.availableDates && [...reply.availableDates].sort(),
+    reply.calendarAvailability]);
 }
 
 function ItineraryStops({ itinerary, restaurant }: { itinerary: OutingItinerary; restaurant?: ReactNode }) {
@@ -60,7 +64,7 @@ function GroupVote({ choices, voting, isHost, disabled, onVote, onPublish }: {
 }) {
   return <section className="cv-outing-ballot" aria-label="Group voting">
     <h3>Vote on a plan</h3>
-    <p>Pick one plan. The group sees vote totals. You can change your vote until the host publishes the result.</p>
+    <p>Pick one plan. Everyone sees the totals. You can change your vote until the host publishes the result.</p>
     <p role="status"><strong>{voting.received} of {voting.total} voted</strong>
       {voting.leaders.length > 1 && " · Tied for first. The host can choose from the tied plans."}
       {voting.leaders.length === 1 && " · The host can publish the winning plan for approval."}</p>
@@ -68,21 +72,27 @@ function GroupVote({ choices, voting, isHost, disabled, onVote, onPublish }: {
       {choices.map(({ label, plan }, index) => {
         const selected = voting.mine === index;
         const count = voting.counts[index];
+        const Icon = index === 0 ? Star : label === "Lower cost" ? PiggyBank
+          : label === "Shorter longest journey" ? TrainFront : Sparkles;
         return <section key={label} data-selected={selected}>
-          <h4>{label}</h4>
-          <p><strong>{plan.activity.name}</strong><br />{plan.dinner.name}</p>
-          <p>{plan.venue} · {plan.meetingTime} SGT</p>
-          <p><strong>{dollars(plan.total)}</strong> estimated per person
-            {plan.comparison && <> · {tripRange(plan.comparison)} travel</>}</p>
+          <h4><Icon aria-hidden="true" size={19} />{label}</h4>
+          <p className="cv-vote-stops"><strong>{plan.activity.name}</strong><br />{plan.dinner.name}</p>
+          <p className="cv-vote-fact"><MapPin aria-hidden="true" size={17} />{plan.venue}</p>
+          <p className="cv-vote-fact"><Clock3 aria-hidden="true" size={17} />{plan.meetingTime}–{plan.finish} SGT</p>
+          <p className="cv-vote-fact"><Wallet aria-hidden="true" size={17} />{dollars(plan.total)} est. per person</p>
+          {plan.comparison && <p className="cv-vote-fact"><TrainFront aria-hidden="true" size={17} />{tripRange(plan.comparison)} travel</p>}
           <details>
             <summary>See itinerary</summary>
             <ItineraryStops itinerary={plan} />
             <p>{plan.reason}</p>
           </details>
-          <p><strong>{count} {count === 1 ? "vote" : "votes"}</strong></p>
+          <div className="cv-votes">
+            <progress max={voting.total} value={count} aria-label={`Votes for ${label}`} />
+            <strong>{count} {count === 1 ? "vote" : "votes"}</strong>
+          </div>
           <button type="button" className="cv-btn-secondary" disabled={disabled} aria-pressed={selected}
             aria-label={`Vote for ${label}`} onClick={() => onVote(index)}>
-            {selected ? "Your vote" : "Vote for this plan"}
+            {selected ? <><Check size={16} aria-hidden="true" /> Your vote</> : "Vote for this plan"}
           </button>
           {isHost && voting.leaders.includes(index) && <button type="button" className="cv-btn-primary"
             disabled={disabled} aria-label={`Publish ${label} for approval`} onClick={() => onPublish(index)}>
@@ -103,6 +113,7 @@ export function OutingReview({ link, hostReply, guestStation, sectionId, onRevie
   const [blocked, setBlocked] = useState<{ reason: string; suggestion: string; version: number }>();
   const [request, setRequest] = useState("");
   const [preferredDate, setPreferredDate] = useState("");
+  const [groupTimes, setGroupTimes] = useState<{ key: string; results: OutingTimes }>();
   const load = useCallback((signal: AbortSignal) => sharedPost("outing", { id, token }, signal), [id, token]);
   const status = useMeetupStatus(load, pending);
   const data = status.data;
@@ -110,11 +121,14 @@ export function OutingReview({ link, hostReply, guestStation, sectionId, onRevie
   const voting = data?.voting;
   const rain = plan?.rainAlternative;
   const { weather, loading: weatherLoading } = useTravelWeather(plan?.meetingTime, data?.date);
-  const wetForecast = Boolean(weather && /rain|shower|thunder/i.test(weather.text));
+  const wetForecast = Boolean(weather?.atMeetup && isWet(weather.text));
   const multiDate = Boolean(data?.dateOptions && data.dateOptions.length > 1);
   const hostValid = Boolean(hostReply && validReply(hostReply) && validBudget(hostReply.maxBudgetCents) && (!multiDate || hostReply.availableDates));
   const hostChanged = Boolean(hostReply && data?.plannedHostReply &&
     replySignature(hostReply) !== replySignature(data.plannedHostReply));
+  const timesKey = JSON.stringify([id, data?.version, preferredDate, hostReply && replySignature(hostReply)]);
+  const suggested = groupTimes?.key === timesKey ? groupTimes.results : undefined;
+  const canDraft = Boolean(hostReply && data?.everyoneReplied && !data.result);
   const origin = guestStation ?? data?.plannedHostReply?.startingArea;
   const refreshReview = () => { status.refresh(); onReviewChange?.(); };
 
@@ -133,7 +147,24 @@ export function OutingReview({ link, hostReply, guestStation, sectionId, onRevie
     }
   }
 
-  async function changePlan(kind: "draft" | "revision" | "rain" | "choice", choice?: number) {
+  async function checkTimes() {
+    if (!data || !hostValid || pending) return;
+    setPending(true);
+    setError("");
+    setBlocked(undefined);
+    try {
+      const results = await sharedPost("outing-times", { ...link, version: data.version, reply: hostReply, preferredDate });
+      setGroupTimes({ key: timesKey, results });
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : "Couldn’t check group times.");
+      status.refresh();
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function changePlan(kind: "draft" | "revision" | "rain" | "choice", choice?: number,
+    selectedTime?: { date: string; meetingTime: string }) {
     if (!data || pending || (kind === "draft" && !hostValid)) return;
     setPending(true);
     setError("");
@@ -141,7 +172,8 @@ export function OutingReview({ link, hostReply, guestStation, sectionId, onRevie
     try {
       const review = { ...link, version: data.version };
       const outcome = kind === "draft"
-        ? await sharedPost("outing-propose", { ...review, mode: "original", reply: hostReply, preferredDate })
+        ? await sharedPost("outing-propose", { ...review, mode: "original", reply: hostReply,
+          preferredDate: selectedTime?.date ?? preferredDate, preferredMeetingTime: selectedTime?.meetingTime })
         : kind === "rain"
           ? await sharedPost("outing-use-rain-plan", review)
           : kind === "choice"
@@ -150,6 +182,7 @@ export function OutingReview({ link, hostReply, guestStation, sectionId, onRevie
       if (outcome.blocked) setBlocked({ ...outcome.blocked, version: data.version });
       else {
         setRequest("");
+        setGroupTimes(undefined);
         onReviewChange?.();
       }
       status.refresh();
@@ -178,7 +211,7 @@ export function OutingReview({ link, hostReply, guestStation, sectionId, onRevie
   return (
     <section className="cv-card cv-outing-review" id={sectionId} tabIndex={sectionId ? -1 : undefined}>
       <div className="cv-card-head"><h2>{data?.result ? "Approved outing" : "Outing review"}</h2></div>
-      {data && (plan || !multiDate) && <p><time dateTime={data.date}>{dateLabel.format(new Date(data.date + "T00:00:00+08:00"))}</time>
+      {data && (plan || !multiDate) && <p><time dateTime={data.date}>{labelDate(data.date)}</time>
         {" · Singapore time"}{plan && !voting && ` · Version ${data.publishedVersion}`}</p>}
       {!data && !status.error && <p role="status">Loading the outing…</p>}
       {data && !plan && !data.blocker && (
@@ -192,20 +225,42 @@ export function OutingReview({ link, hostReply, guestStation, sectionId, onRevie
         {data.blocker.searchArea && <SearchNearby area={data.blocker.searchArea}
           late={data.blocker.searchLate ?? /opening hours/i.test(data.blocker.reason)} />}
       </aside>}
-      {hostReply && data?.everyoneReplied && !data.result && multiDate && <label className="cv-shared-field cv-outing-date-choice">
+      {canDraft && multiDate && <label className="cv-shared-field cv-outing-date-choice">
         Date to plan
         <select value={preferredDate} disabled={pending} onChange={(event) => setPreferredDate(event.currentTarget.value)}>
           <option value="">Any date everyone can make</option>
-          {data.dateOptions?.map((date) => <option key={date} value={date}>
-            {dateLabel.format(new Date(date + "T00:00:00+08:00"))}
+          {data?.dateOptions?.map((date) => <option key={date} value={date}>
+            {labelDate(date)}
           </option>)}
         </select>
       </label>}
-      {hostReply && data?.everyoneReplied && !data.result && (!plan || hostChanged || !data.canRevise || multiDate) && (
-        <button className="cv-btn-primary" disabled={pending || !hostValid} onClick={() => void changePlan("draft")}>
-          {pending ? "Checking options…" : plan || data.needsUpdate || data.blocker ? "Update recommendation" : "Find an outing"}
+      {canDraft && data && <div className="cv-calendar-actions" aria-busy={pending}>
+        {(!plan || hostChanged || !data.canRevise || multiDate) && <button className="cv-btn-primary"
+          disabled={pending || !hostValid} onClick={() => void changePlan("draft")}>
+          {plan || data.needsUpdate || data.blocker ? "Update recommendation" : "Find an outing"}
+        </button>}
+        <button className="cv-btn-secondary" disabled={pending || !hostValid} onClick={() => void checkTimes()}>
+          {suggested ? "Refresh group times" : "Find group times"}
         </button>
-      )}
+      </div>}
+      {suggested && <div className="cv-time-results" aria-live="polite">
+        <h3>{suggested.times.length ? "Times that fit the group" : "No outing time fits the group"}</h3>
+        {suggested.times.length ? <>
+          <p>Each option fits the submitted availability and venue hours, using estimated travel times.</p>
+          <ul>{suggested.times.map((slot) => <li key={slot.date + slot.meetingTime}>
+            <div><strong>{labelDate(slot.date)}</strong><br />{slot.meetingTime}–{slot.finish} SGT · {suggested.total} of {suggested.total} available</div>
+            <button className="cv-btn-secondary" disabled={pending} onClick={() => void changePlan("draft", undefined, slot)}>
+              Use {slot.meetingTime}
+            </button>
+          </li>)}</ul>
+        </> : suggested.closest.length ? <>
+          <p>These one-hour windows have the most people free. Travel and venues still need to fit.</p>
+          <ul>{suggested.closest.map((slot) => <li key={slot.date}>
+            <div><strong>{labelDate(slot.date)}</strong><br />{slot.meetingTime}–{slot.finish} SGT</div>
+            <span>{slot.available} of {suggested.total} available</span>
+          </li>)}</ul>
+        </> : <p>Ask your group to check their replies or try another date.</p>}
+      </div>}
       {hostReply && multiDate && !hostReply.availableDates && !data?.result &&
         <p role="status">Select your dates in Your preferences before looking for an outing.</p>}
       {hostReply && !validReply(hostReply) && !data?.result && <p role="status">{finishTimeNeedsDay(hostReply)
@@ -222,31 +277,36 @@ export function OutingReview({ link, hostReply, guestStation, sectionId, onRevie
       {plan && data && !voting && <>
         {data.voteDecision && <p role="status"><strong>Selected by the group</strong> · {data.voteDecision.votes} of {data.voteDecision.total} votes
           {data.voteDecision.tied && " · Host broke the tie"}</p>}
-        {plan.venue && <p><strong>Meet at {plan.venue}</strong> · {plan.meetingTime} SGT</p>}
-        {!data.result && plan.venue && <SearchNearby area={plan.venue} />}
+        <dl className="cv-itinerary-summary">
+          {plan.venue && <div><dt><MapPin size={17} aria-hidden="true" /> Meet at</dt><dd>{plan.venue}</dd></div>}
+          <div><dt><Clock3 size={17} aria-hidden="true" /> Time (SGT)</dt><dd>{plan.meetingTime}–{plan.finish}</dd></div>
+          <div><dt><Wallet size={17} aria-hidden="true" /> Estimate per person</dt><dd>{dollars(plan.total)}</dd></div>
+        </dl>
         <ItineraryStops itinerary={plan} restaurant={!confirmed && !data.result && plan.dinner.googlePlaceId && data.placesConnected &&
           <SelectedGoogleRestaurant key={data.version} link={link} version={data.version} />} />
-        <p><strong>{dollars(plan.total)} estimated per person</strong>, including {dollars(plan.transport)} for transport. Finish around {plan.finish}.</p>
-        <p>{plan.reason}</p>
-        {plan.comparison && <div className="cv-outing-fit">
-          <p><strong>{tripRange(plan.comparison)}</strong> estimated public transport journey to the meetup</p>
-          <p>{plan.comparison.checkedMeetupPoints
-            ? <>OneMap checked everyone’s trip for {plan.comparison.checkedMeetupPoints} {plan.comparison.checkedMeetupPoints === 1 ? "meeting point" : "meeting points"}.
-              {plan.comparison.checkedMeetupPoints > 1 && " Among plans with equal preference coverage, we favoured a shorter longest trip."}</>
-            : "Based on MRT network estimates."}</p>
-          {plan.comparison.guestsWithPreferences > 0 && <p><strong>{plan.comparison.matchedGuests} of {plan.comparison.guestsWithPreferences}</strong>
-            {" "}people who chose preferences have at least one match</p>}
-        </div>}
+        <p className="cv-muted">The estimate includes {dollars(plan.transport)} for transport. Finish around {plan.finish}.</p>
+        <details className="cv-fit-details">
+          <summary>Why this plan fits your group</summary>
+          <p>{plan.reason}</p>
+          {plan.comparison && <div className="cv-outing-fit">
+            <p><strong>{tripRange(plan.comparison)}</strong> estimated public transport journey to the meetup</p>
+            <p>{plan.comparison.checkedMeetupPoints
+              ? <>OneMap checked everyone’s trip for {plan.comparison.checkedMeetupPoints} {plan.comparison.checkedMeetupPoints === 1 ? "meeting point" : "meeting points"}.
+                {plan.comparison.checkedMeetupPoints > 1 && " Among plans with equal preference coverage, we favoured a shorter longest trip."}</>
+              : "Based on MRT network estimates."}</p>
+            {plan.comparison.guestsWithPreferences > 0 && <p><strong>{plan.comparison.matchedGuests} of {plan.comparison.guestsWithPreferences}</strong>
+              {" "}people who chose preferences have at least one match</p>}
+          </div>}
+          {Boolean(plan.matchedSenses?.length) && <p>Shared sensory interests matched · {
+            plan.matchedSenses?.map((sense) => outingOptions.interests[sense]).join(", ")
+          }</p>}
+        </details>
         {!data.result && origin && data.myTrip && <OutingTripCheck
           key={`${data.version}:${origin}`} date={data.date} start={origin} trip={data.myTrip} />}
-        {Boolean(plan.matchedSenses?.length) && <p>Shared sensory interests matched · {
-          plan.matchedSenses?.map((sense) => outingOptions.interests[sense]).join(", ")
-        }</p>}
         {plan.rainNote && <p>{plan.rainNote}</p>}
-        <p className="cv-muted" role="status">{weather ? `NEA at meetup time · ${weather.text} · until ${weather.validUntil} SGT`
-          : weatherLoading ? "Checking the NEA forecast…" : "NEA forecast unavailable for this date and time."}</p>
-        {rain && <section className={`cv-weather-alternative${wetForecast ? " cv-weather-alternative-wet" : ""}`} aria-labelledby="cv-rain-heading">
-          <h3 id="cv-rain-heading">{wetForecast ? "Wet weather forecast" : "Rain alternative"}</h3>
+        <WeatherReport weather={weather} loading={weatherLoading} />
+        {rain && <details className={`cv-weather-alternative${wetForecast ? " cv-weather-alternative-wet" : ""}`} open={wetForecast || undefined}>
+          <summary>{wetForecast ? "Wet weather forecast" : "Rain alternative"} · {rain.venue}</summary>
           <p>{wetForecast ? "Rain or thunderstorms are forecast. Here’s a sheltered option that fits the group’s limits."
             : "A sheltered option within the group’s submitted budgets, availability and requirements."}</p>
           <p><strong>{rain.venue}</strong> · {rain.meetingTime} SGT</p>
@@ -260,7 +320,7 @@ export function OutingReview({ link, hostReply, guestStation, sectionId, onRevie
           {data.result ? <small>The confirmed meeting point is shown above. Agree with the group before using the rain alternative.</small>
             : <button className="cv-btn-secondary" disabled={pending || hostChanged || !data.canRevise}
                 onClick={() => void changePlan("rain")}>Use this rain plan for a new vote</button>}
-        </section>}
+        </details>}
         {!plan.sheltered && plan.rainAlternative === null && <p>No fully sheltered option fits the current group limits.</p>}
         <p className="cv-muted">Travel, walking and prices are estimates. Check current hours, access and availability with the venues. Booking is separate.</p>
         {plan.revision && <aside className="cv-slim-result">
@@ -305,15 +365,18 @@ export function OutingReview({ link, hostReply, guestStation, sectionId, onRevie
             <button className="cv-btn-secondary" disabled={pending || hostChanged || !request.trim()}>Revise the plan</button>
           </form>
         )}
-        <h3>Approval for version {data.publishedVersion}</h3>
-        <p role="status">{data.approvals.filter((person) => person.approved).length} of {data.approvals.length} approved</p>
-        <ul className="cv-travel-arrivals cv-group-arrivals">{data.approvals.map((person, index) => (
-          <li key={index}><strong>{person.label}</strong><span>{person.approved ? "Approved" : "Awaiting approval"}</span></li>
-        ))}</ul>
-        {!data.result && <button className="cv-btn-primary" disabled={pending || hostChanged || data.selfApproved} onClick={() => void approve()}>
-          {data.selfApproved ? "You approved this version" : `Approve version ${data.publishedVersion}`}
-        </button>}
-        {data.result && <p role="status"><strong>Everyone approved.</strong> Your travel view is ready.</p>}
+        <div className="cv-approvals">
+          <h3>Approval for version {data.publishedVersion}</h3>
+          <p role="status">{data.approvals.filter((person) => person.approved).length} of {data.approvals.length} approved</p>
+          <ul className="cv-travel-arrivals cv-group-arrivals">{data.approvals.map((person, index) => (
+            <li key={index}><strong>{person.label}</strong><span data-approved={person.approved}>{person.approved ? "Approved" : "Awaiting approval"}</span></li>
+          ))}</ul>
+          {!data.result && <button className="cv-btn-primary" disabled={pending || hostChanged || data.selfApproved} onClick={() => void approve()}>
+            {data.selfApproved ? "You approved this version" : `Approve version ${data.publishedVersion}`}
+          </button>}
+          {data.result && <p role="status"><strong>Everyone approved.</strong> Your travel view is ready.</p>}
+        </div>
+        {!data.result && plan.venue && <SearchNearby area={plan.venue} />}
       </>}
       {data && !voting && !confirmed && !data.result && (plan || data.blocker) && <OutingPlaces key={data.version}
         link={link} version={data.version} connected={Boolean(data.placesConnected)} isHost={Boolean(hostReply)}

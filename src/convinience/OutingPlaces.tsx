@@ -64,7 +64,7 @@ export function OutingPlaces({ link, version, isHost, connected, disabled, onCha
 
   return <section className="cv-google-places" aria-label="Nearby restaurant options">
     <h3>{area ? `Restaurants near ${area}` : "Nearby restaurant options"}</h3>
-    {!connected ? <p>Connect Google Places to search for restaurants here.</p> : <>
+    {!connected ? <p>Live restaurant search is off. Use the venue links in your itinerary to check menus and hours.</p> : <>
       <button type="button" className="cv-btn-secondary" disabled={loading || saving} onClick={() => setSearch((count) => count + 1)}>
         {loading ? "Searching…" : search ? "Search again" : "Search nearby restaurants"}
       </button>

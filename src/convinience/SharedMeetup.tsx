@@ -1,4 +1,8 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { ArrowUpRight, ArrowRight, Check, Copy, Link2, RefreshCw, Share2 } from "lucide-react";
+import { PlanIcon } from "./OutingArt";
+import { CreateMeetup } from "./CreateMeetup";
+import { MeetupHeader } from "./MeetupHeader";
 import { INITIAL_PARTICIPANTS, PREFERENCE_LABELS } from "./contract";
 import type { ConfirmedMeetupView, ParticipantPrivateInput, ScenarioId } from "./contract";
 import outingOptions from "./outingOptions.json";
@@ -10,16 +14,16 @@ import { QuickMeetupReview } from "./QuickMeetupReview";
 import { ConfirmedQuickPlace } from "./QuickMeetupPlaces";
 import { PlanActions } from "./PlanActions";
 import { BudgetField, meetupBudgets, outingBudgets } from "./BudgetField";
+import { CalendarAvailability } from "./CalendarAvailability";
 import { MrtDataCredit, StationField } from "./StationField";
 import { ARRIVAL_BUFFER_MINUTES } from "./departure";
 import {
-  defaultStations, finishTimeNeedsDay, loadHost, meetupUrl, parseMeetupFragment, participant, sharedPost, stations,
+  deadlineError, defaultStations, finishTimeNeedsDay, loadHost, meetupUrl, parseMeetupFragment, participant, sharedPost, stations,
   useMeetupStatus, validBudget, validReply,
 } from "./meetupApi";
+import { GroupChat } from "./GroupChat";
 import type { DatePollStatus, GuestStatus, MeetupLink, MeetupReply, MeetupResult } from "./meetupApi";
 
-const guestTypes = { friends: "Friend", colleagues: "Colleague", groupmates: "Groupmate" } as const;
-type GuestType = keyof typeof guestTypes;
 const { availabilityStart, availabilityEnd } = INITIAL_PARTICIPANTS[0];
 const initialReply: MeetupReply = {
   startingArea: defaultStations[0], availabilityStart, availabilityEnd, maxBudgetCents: 3000, preference: "",
@@ -31,10 +35,6 @@ const dateLabel = (date: string) => meetupDateLabel.format(new Date(date + "T00:
 const deadlineValue = (deadline: number) => new Date(deadline + 8 * 60 * 60 * 1000).toISOString().slice(0, 16);
 const needsDateReply = (dates: string[] | undefined, reply: MeetupReply) => Boolean(dates && dates.length > 1 && !reply.availableDates);
 
-function deadlineError(deadline: string, firstDate: string) {
-  return deadline && (Date.parse(deadline + ":00+08:00") <= Date.now() || deadline.slice(0, 10) > firstDate)
-    ? "Choose a future deadline on or before the first outing date." : "";
-}
 type Planner = {
   JOURNEY_VENUES: ReadonlyArray<{ id: string; name: string }>;
   computeConfirmedMeetup: (input: object) => ConfirmedMeetupView;
@@ -46,17 +46,6 @@ async function loadPlanner() {
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : "Something went wrong. Try again.";
-}
-
-export function MeetupHeader({ sample = false, guest = false }: { sample?: boolean; guest?: boolean }) {
-  return (
-    <header className="cv-header">
-      <h1 className="cv-brand">Count Me In</h1>
-      {!guest && <a className="cv-header-link" href={sample ? "#" : "#sample"}>
-        {sample ? "Plan a linked meetup" : "Try the sample planner"}
-      </a>}
-    </header>
-  );
 }
 
 export function SharedMeetup({ fragment }: { fragment: string }) {
@@ -75,132 +64,12 @@ export function SharedMeetup({ fragment }: { fragment: string }) {
             ? <section className="cv-card"><h2>Invalid meetup link</h2><p>Open the full link you received.</p></section>
             : <CreateMeetup />}
       </main>
-      {link && <MrtDataCredit />}
+      {link && <><MrtDataCredit /><GroupChat link={link} /></>}
     </div>
   );
 }
 
-function CreateMeetup() {
-  const [brief, setBrief] = useState("");
-  const [group, setGroup] = useState<GuestType>("friends");
-  const [count, setCount] = useState(4);
-  const [guestNames, setGuestNames] = useState<Record<number, string>>({});
-  const [outing, setOuting] = useState(true);
-  const [today] = useState(() => new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Singapore" }).format(new Date()));
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState("");
-
-  async function create(form: HTMLFormElement) {
-    const formData = new FormData(form);
-    const dates = formData.getAll("outing-date").filter((value): value is string => typeof value === "string" && Boolean(value)).sort();
-    const deadline = String(formData.get("reply-deadline") ?? "");
-    if (!brief.trim() || (outing && !dates.length)) return;
-    if (new Set(dates).size !== dates.length) {
-      setError("Choose a different date for each option.");
-      return;
-    }
-    const invalidDeadline = outing && deadlineError(deadline, dates[0]);
-    if (invalidDeadline) {
-      setError(invalidDeadline);
-      return;
-    }
-    setPending(true);
-    setError("");
-    try {
-      const guestLabel = outing ? "Friend" : guestTypes[group];
-      const labels = Array.from({ length: count }, (_, index) => guestNames[index]?.trim() || `${guestLabel} ${index + 1}`);
-      const { id, host } = await sharedPost("create", { brief, labels, ...(outing ? { outingDates: dates, replyDeadline: deadline } : {}) });
-      window.location.replace(meetupUrl("host", { id, token: host }));
-    } catch (problem) {
-      setError(errorMessage(problem));
-      setPending(false);
-    }
-  }
-
-  return (
-    <div className="cv-outing-setup">
-      <section className="cv-outing-intro" aria-labelledby="cv-create-heading">
-        <h2 id="cv-create-heading">Plan a group outing</h2>
-        <p>Invite your group, collect private replies and find a plan that fits.</p>
-      </section>
-      <form className="cv-shared-form cv-create-outing" aria-labelledby="cv-create-heading"
-        onSubmit={(event) => { event.preventDefault(); void create(event.currentTarget); }}>
-        <fieldset className="cv-plan-choices" disabled={pending}>
-          <legend>What are you planning?</legend>
-          <label className="cv-plan-choice">
-            <input type="radio" name="plan-type" checked={outing} onChange={() => setOuting(true)} />
-            <span><strong>Activity and meal</strong><small>One activity, one meal and group approval.</small></span>
-          </label>
-          <label className="cv-plan-choice">
-            <input type="radio" name="plan-type" checked={!outing} onChange={() => setOuting(false)} />
-            <span><strong>Quick meetup</strong><small>One place and time for the group.</small></span>
-          </label>
-        </fieldset>
-        <div className="cv-create-details">
-          <label className="cv-shared-field" hidden={!outing}>Outing date
-            <input name="outing-date" type="date" required defaultValue={today} disabled={pending || !outing} />
-          </label>
-          {!outing && <label className="cv-shared-field">Who’s coming?
-            <select value={group} disabled={pending} onChange={(event) => setGroup(event.target.value as GuestType)}>
-              <option value="friends">Friends</option>
-              <option value="colleagues">Colleagues</option>
-              <option value="groupmates">Groupmates</option>
-            </select>
-          </label>}
-          <label className="cv-shared-field">{outing ? "Friends to invite" : "Guests to invite"}
-            <select value={count} disabled={pending} onChange={(event) => setCount(Number(event.target.value))}>
-              {[1, 2, 3, 4, 5].map((number) => <option key={number} value={number}>{number}</option>)}
-            </select>
-            <small>{count + 1} people including you</small>
-          </label>
-        </div>
-        {outing && <details className="cv-guest-names">
-          <summary>Add date options or a reply deadline</summary>
-          <div className="cv-create-details">
-            <label className="cv-shared-field">Second date
-              <input name="outing-date" type="date" disabled={pending} />
-            </label>
-            <label className="cv-shared-field">Third date
-              <input name="outing-date" type="date" disabled={pending} />
-            </label>
-            <label className="cv-shared-field">Reply deadline (SGT)
-              <input name="reply-deadline" type="datetime-local" disabled={pending} />
-            </label>
-          </div>
-          <small>Guests choose all the dates that work. Add a deadline if you want replies to close at a set time.</small>
-        </details>}
-        <label className="cv-shared-field">Invitation note
-          <textarea rows={2} required maxLength={500} placeholder="Anyone up for art and dinner?"
-            disabled={pending} value={brief} onChange={(event) => setBrief(event.target.value)} />
-          <small>Your guests will see this on their invitation.</small>
-        </label>
-        <details className="cv-guest-names">
-          <summary>Name your guests <span>(optional)</span></summary>
-          <div className="cv-create-details">
-            {Array.from({ length: count }, (_, index) => {
-              const label = `${outing ? "Friend" : guestTypes[group]} ${index + 1}`;
-              return <label key={index} className="cv-shared-field">{label}
-                <input type="text" maxLength={60} disabled={pending} value={guestNames[index] ?? ""} onChange={(event) => {
-                  const value = event.currentTarget.value;
-                  setGuestNames((previous) => ({ ...previous, [index]: value }));
-                }} />
-              </label>;
-            })}
-          </div>
-        </details>
-        {error && <p className="cv-banner-error" role="alert">{error}</p>}
-        <div className="cv-create-footer">
-          <small>Each guest gets their own link to reply privately.</small>
-          <button className="cv-btn-primary cv-create-invites" disabled={pending || !brief.trim()}>
-            {pending ? "Creating links…" : "Create invite links"}
-          </button>
-        </div>
-      </form>
-    </div>
-  );
-}
-
-function ReplyFields({ value, disabled, onChange, legend, outing = false, dates, dateSectionId }: {
+function ReplyFields({ value, disabled, onChange, legend, outing = false, dates, dateSectionId, calendarClientId }: {
   value: MeetupReply;
   disabled: boolean;
   onChange: (reply: MeetupReply) => void;
@@ -208,18 +77,19 @@ function ReplyFields({ value, disabled, onChange, legend, outing = false, dates,
   outing?: boolean;
   dates?: string[];
   dateSectionId?: string;
+  calendarClientId?: string;
 }) {
   const askFinishDay = finishTimeNeedsDay(value);
 
   function updateTime(key: "availabilityStart" | "availabilityEnd", time: string) {
-    const next = { ...value, [key]: time };
+    const next = { ...value, [key]: time, calendarAvailability: undefined };
     onChange(finishTimeNeedsDay(next) ? next : { ...next, availabilityEndNextDay: undefined });
   }
 
   return (
     <div className="cv-group-inputs">
-      <fieldset disabled={disabled}>
-        <legend>{legend}</legend>
+      <fieldset className="cv-preferences" disabled={disabled}>
+        <legend className="cv-visually-hidden">{legend}</legend>
         {dates && dates.length > 1 && <fieldset className="cv-reply-dates" id={dateSectionId} tabIndex={dateSectionId ? -1 : undefined}>
           <legend>Which dates work for you?</legend>
           {dates.map((date) => <label key={date}>
@@ -251,7 +121,8 @@ function ReplyFields({ value, disabled, onChange, legend, outing = false, dates,
               <p>Is this the next day?</p>
               <label>
                 <input type="checkbox" checked={Boolean(value.availabilityEndNextDay)}
-                  onChange={(event) => onChange({ ...value, availabilityEndNextDay: event.currentTarget.checked || undefined })} />
+                  onChange={(event) => onChange({ ...value, availabilityEndNextDay: event.currentTarget.checked || undefined,
+                    calendarAvailability: undefined })} />
                 Yes, finish the next day
               </label>
             </div>}
@@ -273,6 +144,10 @@ function ReplyFields({ value, disabled, onChange, legend, outing = false, dates,
             </select>
           </label>}
         </div>
+        {dates?.length && (calendarClientId || value.calendarAvailability) ? <CalendarAvailability
+          key={JSON.stringify([calendarClientId, dates, value.availabilityStart, value.availabilityEnd, value.availabilityEndNextDay])}
+          clientId={calendarClientId} dates={dates} reply={value}
+          onChange={(calendarAvailability) => onChange({ ...value, calendarAvailability })} /> : null}
         {outing ? <>
           <OutingChoices title="Interests (optional)" options={outingOptions.interests} selected={value.interests ?? []}
             onChange={(interests) => onChange({ ...value, interests })} />
@@ -330,9 +205,9 @@ function InviteLink({ label, link }: { label: string; link: string }) {
             linkInput.current?.focus();
             setStatus("Select and copy the link below.");
           }
-        }}>Copy invite</button>
+        }}>{status === "Invite link copied." ? <Check size={16} aria-hidden="true" /> : <Copy size={16} aria-hidden="true" />} Copy invite</button>
         <a className="cv-invite-direct" href={link} target="_blank" rel="noopener noreferrer" aria-label={`Open ${label}’s guest view`}>
-          Open guest view
+          Open guest view <ArrowUpRight size={15} aria-hidden="true" />
         </a>
         {typeof navigator.share === "function" && <button className="cv-journey-text-button" type="button" onClick={async () => {
           try {
@@ -340,9 +215,9 @@ function InviteLink({ label, link }: { label: string; link: string }) {
           } catch (error) {
             if (!(error instanceof DOMException && error.name === "AbortError")) setStatus("Share is unavailable. You can copy the invite link.");
           }
-        }}>Share link</button>}
+        }}><Share2 size={15} aria-hidden="true" /> Share link</button>}
         <button className="cv-journey-text-button" type="button" aria-expanded={showLink} aria-controls={linkId}
-          onClick={() => { setShowLink(!showLink); setStatus(""); }}>{showLink ? "Hide link" : "Show link"}</button>
+          onClick={() => { setShowLink(!showLink); setStatus(""); }}><Link2 size={15} aria-hidden="true" /> {showLink ? "Hide link" : "Show link"}</button>
       </div>
       <input id={linkId} ref={linkInput} aria-label={`${label} link`} readOnly value={link} hidden={!showLink}
         onFocus={(event) => event.currentTarget.select()} />
@@ -411,7 +286,7 @@ function HostDeadline({ link, poll, refresh }: { link: MeetupLink; poll: DatePol
         void save(String(new FormData(event.currentTarget).get("deadline") ?? ""));
       }}>
         <label className="cv-shared-field">Reply deadline (SGT)
-          <input name="deadline" type="datetime-local" required disabled={pending}
+          <input name="deadline" type="datetime-local" required max={first + "T23:59"} disabled={pending}
             defaultValue={poll.replyDeadline ? deadlineValue(poll.replyDeadline) : ""} />
         </label>
         <button className="cv-btn-secondary" disabled={pending}>Save deadline</button>
@@ -504,12 +379,13 @@ function HostMeetup({ link }: { link: MeetupLink }) {
         link={link} refresh={status.refresh} />}
       {status.data ? <section className="cv-host-overview" aria-labelledby="cv-host-heading">
         <div>
+          <PlanIcon outing={outing} />
           <p className="cv-meetup-kind">{result ? "Confirmed" : outing ? "Activity and meal" : "Quick meetup"}
             {meetingDate && <> · <time dateTime={meetingDate}>
               {dateLabel(meetingDate)}
             </time></>}
           </p>
-          <h2 id="cv-host-heading">Host your meetup</h2>
+          <h1 id="cv-host-heading">{result ? "Meetup confirmed" : "Host your meetup"}</h1>
           <p className="cv-shared-brief">{status.data.brief}</p>
         </div>
         <div className="cv-host-next">
@@ -517,7 +393,7 @@ function HostMeetup({ link }: { link: MeetupLink }) {
           <progress aria-label="Guest reply progress" value={replyCount} max={guests.length || 1} />
           {!result && <>
             <p>{nextStep.hint}</p>
-            <a className="cv-btn-primary" href={`#${nextStep.target}`} onClick={jumpTo}>{nextStep.label}</a>
+            <a className="cv-btn-primary" href={`#${nextStep.target}`} onClick={jumpTo}>{nextStep.label} <ArrowRight size={17} aria-hidden="true" /></a>
           </>}
         </div>
       </section> : <section className="cv-card">
@@ -529,7 +405,7 @@ function HostMeetup({ link }: { link: MeetupLink }) {
       {status.data && !result && <section id="cv-host-invites" tabIndex={-1} className="cv-card cv-host-invitations">
         <div className="cv-card-head">
           <h2>Guest invitations</h2>
-          <button className="cv-btn-secondary" disabled={pending} onClick={status.refresh}>Refresh replies</button>
+          <button className="cv-btn-secondary" disabled={pending} onClick={status.refresh}><RefreshCw size={16} aria-hidden="true" /> Refresh replies</button>
         </div>
         <p>Bookmark this host page to come back to their replies.</p>
         {outing && <HostDeadline link={link} poll={status.data} refresh={status.refresh} />}
@@ -543,6 +419,7 @@ function HostMeetup({ link }: { link: MeetupLink }) {
           {guests.map((guest) => (
             <li key={guest.slot}>
               <div className="cv-guest-row-heading">
+                <span className="cv-guest-initial" aria-hidden="true">{Array.from(guest.label)[0]?.toUpperCase()}</span>
                 <strong>{guest.label}</strong>
                 <span className="cv-guest-reply-state" data-replied={guest.replyReceived}>{guest.replyReceived ? "Replied" : "Waiting for reply"}</span>
               </div>
@@ -554,7 +431,7 @@ function HostMeetup({ link }: { link: MeetupLink }) {
       {outing && !result && <section id="cv-host-preferences" tabIndex={-1} className="cv-card">
         <div className="cv-card-head"><h2>Your preferences</h2></div>
         <ReplyFields legend="Your outing availability and preferences" value={mine} disabled={pending}
-          onChange={saveMine} outing dates={status.data?.dateOptions} />
+          onChange={saveMine} outing dates={status.data?.dateOptions} calendarClientId={status.data?.calendarClientId} />
         <p>Your budget stays private. You can choose to share your starting station after approval.</p>
       </section>}
       {outing && <OutingReview link={link} hostReply={mine} sectionId="cv-host-review" confirmed={Boolean(result)} />}
@@ -676,12 +553,13 @@ function GuestMeetup({ link }: { link: MeetupLink }) {
     <>
       {data && nextStep ? <section className="cv-guest-overview" aria-labelledby="cv-guest-heading">
         <div>
+          <PlanIcon outing={Boolean(data.outing)} />
           <p className="cv-meetup-kind">{data.outing ? "Activity and meal" : "Quick meetup"} · {data.label}
             {data.meetingDate && <> · <time dateTime={data.meetingDate}>
               {dateLabel(data.meetingDate)}
             </time></>}
           </p>
-          <h2 id="cv-guest-heading">{data.result ? data.result.venue : "You’re invited"}</h2>
+          <h1 id="cv-guest-heading">{data.result ? data.result.venue : "You’re invited"}</h1>
           {data.result && <p className="cv-guest-meeting-time">
             <strong>{data.result.meetingTime} SGT</strong> · {data.result.station}
           </p>}
@@ -691,11 +569,11 @@ function GuestMeetup({ link }: { link: MeetupLink }) {
         <div className="cv-guest-next">
           <strong role="status" ref={guestStatus} tabIndex={-1}>{nextStep.title}</strong>
           {nextStep.hint && <p>{nextStep.hint}</p>}
-          {nextStep.action && <a className="cv-btn-primary" href={`#${nextStep.section}`} onClick={jumpTo}>{nextStep.action}</a>}
+          {nextStep.action && <a className="cv-btn-primary" href={`#${nextStep.section}`} onClick={jumpTo}>{nextStep.action} <ArrowRight size={17} aria-hidden="true" /></a>}
           {!data.result && <div className="cv-guest-next-actions">
             {confirmedReply && !editing && !data.repliesClosed && <button type="button" className="cv-journey-text-button"
               onClick={() => setEditing(true)}>Edit my reply</button>}
-            <button type="button" className="cv-journey-text-button" disabled={pending} onClick={status.refresh}>Refresh meetup</button>
+            <button type="button" className="cv-journey-text-button" disabled={pending} onClick={status.refresh}><RefreshCw size={15} aria-hidden="true" /> Refresh meetup</button>
           </div>}
         </div>
       </section> : <section className="cv-card">
@@ -721,7 +599,7 @@ function GuestMeetup({ link }: { link: MeetupLink }) {
         <form className="cv-shared-form" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
           <p>Your reply is private. After confirmation, the group can see estimated arrivals, and you can choose to share your route.</p>
           <ReplyFields legend="Your availability and preferences" disabled={pending} value={reply} onChange={setDraft}
-            outing={data.outing} dates={data.dateOptions} dateSectionId="cv-guest-dates" />
+            outing={data.outing} dates={data.dateOptions} dateSectionId="cv-guest-dates" calendarClientId={data.calendarClientId} />
           {missingDates && <p>Select your <a href="#cv-guest-dates" onClick={jumpTo}>outing dates</a> or choose “None of these dates work” to send your reply.</p>}
           <div className="cv-guest-form-actions">
             <button className="cv-btn-primary" disabled={pending || !validReply(reply) || !budgetValid || missingDates}>
@@ -817,7 +695,7 @@ function SharedTravel({ result, people, link, refresh }: {
       const destination = JOURNEY_VENUES.find((entry) => venueId ? entry.id === venueId : entry.name === venue);
       if (destination) {
         const calculated = computeConfirmedMeetup({
-          venueId: destination.id, meetingTime, participants: JSON.parse(personal), scenarioId: id, useBackupRoute: backup,
+          venueId: destination.id, meetingTime, participants: JSON.parse(personal).map((person: ParticipantPrivateInput) => ({...person, availabilityStart: privateDeparture ?? person.availabilityStart})), scenarioId: id, useBackupRoute: backup,
         });
         setTravel({ ...calculated, venueName: venue });
       }
@@ -828,7 +706,7 @@ function SharedTravel({ result, people, link, refresh }: {
       if (active) setPending(false);
     });
     return () => { active = false; };
-  }, [venue, venueId, meetingTime, personal, id, backup]);
+  }, [venue, venueId, meetingTime, personal, privateDeparture, id, backup]);
 
   const restaurant = result.googlePlaceId && <ConfirmedQuickPlace result={result} link={link} />;
   if (travel?.venueName === venue && travel.meetingTime === meetingTime) return <>
